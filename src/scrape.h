@@ -6,6 +6,10 @@
 
 #define ANI_BASE "https://miruro.cx"
 
+/* change the upstream miruro-compatible site used for anime requests */
+const char *ani_base(void);
+int ani_set_base(const char *base);
+
 /* all text is UTF-8 (the classic console UI converts to its charset when printing) */
 typedef struct {
     char id[96];         /* miruro show id (used in /watch/<id>/..) */

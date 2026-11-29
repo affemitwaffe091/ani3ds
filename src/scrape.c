@@ -17,6 +17,31 @@
 #include "net.h"
 #include "js.h"
 
+static char g_ani_base[256] = ANI_BASE;
+
+const char *ani_base(void) { return g_ani_base; }
+
+int ani_set_base(const char *base)
+{
+    if (!base || !*base) return 0;
+    char v[256];
+    if (!strncmp(base, "http://", 7) || !strncmp(base, "https://", 8))
+        snprintf(v, sizeof v, "%s", base);
+    else
+        snprintf(v, sizeof v, "https://%s", base);
+    size_t n = strlen(v);
+    while (n > 8 && v[n - 1] == '/') v[--n] = 0;
+    if (!strncmp(v, "https://", 8)) {
+        if (!v[8]) return 0;
+    } else if (!strncmp(v, "http://", 7)) {
+        if (!v[7]) return 0;
+    } else return 0;
+    for (const char *p = v; *p; p++)
+        if (*p <= ' ' || *p == '\\') return 0;
+    snprintf(g_ani_base, sizeof g_ani_base, "%s", v);
+    return 1;
+}
+
 /* ------------------------------------------------------------ small helpers */
 
 static void set_err(char *err, size_t n, const char *fmt, const char *a)
@@ -290,8 +315,8 @@ int ani_search_page(const char *query, const char *cursor, anime_t **out, char *
     url_encode_query(query, q, sizeof q);
     if (cursor && *cursor) {
         url_encode_query(cursor, c, sizeof c);
-        snprintf(url, sizeof url, ANI_BASE "/search?q=%s&cursor=%s", q, c);
-    } else snprintf(url, sizeof url, ANI_BASE "/search?q=%s", q);
+        snprintf(url, sizeof url, "%s/search?q=%s&cursor=%s", ani_base(), q, c);
+    } else snprintf(url, sizeof url, "%s/search?q=%s", ani_base(), q);
     *out = NULL;
     if (next && ncap) next[0] = 0;
     jdoc *d = get_data(url, err, errlen);
@@ -323,7 +348,7 @@ int ani_home(home_t *h, char *err, size_t errlen)
         { "hero", is_spot }, { "sub", is_latest }, { "dub", is_latest }, { "airing", is_list }, { "upcoming", is_list },
     };
     memset(h, 0, sizeof *h);
-    jdoc *d = get_data(ANI_BASE "/", err, errlen);
+    jdoc *d = get_data(ani_base(), err, errlen);
     if (!d) return -1;
     int any = 0;
     for (int i = 0; i < HOME_N; i++) {
@@ -358,7 +383,7 @@ int ani_show(const char *id, anime_t *info, episode_t **out, char *err, size_t e
 {
     *out = NULL;
     char url[300];
-    snprintf(url, sizeof url, ANI_BASE "/watch/%s/x?ep=1", id);
+    snprintf(url, sizeof url, "%s/watch/%s/x?ep=1", ani_base(), id);
     jdoc *d = get_data(url, err, errlen);
     if (!d) return -1;
     const jval *m = info ? js_find(d, "media", is_media) : NULL;
@@ -494,7 +519,7 @@ int ani_sources(const char *id, const char *ep, const char *mode, source_t **out
 {
     *out = NULL;
     char url[300];
-    snprintf(url, sizeof url, ANI_BASE "/watch/%s/x?ep=%s", id, ep);
+    snprintf(url, sizeof url, "%s/watch/%s/x?ep=%s", ani_base(), id, ep);
     jdoc *d = get_data(url, err, errlen);
     if (!d) return -1;
     const jval *tracks = js_find(d, "tracks", is_tracks);

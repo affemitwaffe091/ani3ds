@@ -30,7 +30,7 @@ Since 0.3 it has a graphical interface that works like visiting miruro.cx: the s
 - Checks the servers of an episode and plays one that has a stream up to the chosen maximum; if it fails, the next one (continuing at the same spot)
 - Closing the lid pauses playback (buttons are ignored while it is closed); press A to continue after opening. If the console sleeps, playback reopens at the same spot after waking up
 - Uses the free RAM as buffer (about 65 MB: minutes of read-ahead, and jumps back or forward inside it play without downloading again)
-- Settings by touch on the bottom screen: sub/dub, subtitles, max quality, top screen 400 or 800 px wide (default 800), subtitle size reset
+- Settings by touch on the bottom screen: sub/dub, subtitles, max quality, top screen 400 or 800 px wide (default 800), subtitle size reset, configurable miruro-compatible server
 - 800 px mode: the New 3DS wide mode, twice the pixels across
 - Episode menu after playback: next, replay, previous, choose episode
 - Bottom screen: playback status and a frame counter (frames drawn / new pictures / decoded per second)
@@ -64,7 +64,7 @@ Or download `ani3ds.cia` from [Releases](https://github.com/affemitwaffe091/ani3
 - The app refuses streams larger than 1920x720
 
 ## Files on the SD card (`sdmc:/3ds/ani3ds/`)
-- `history.txt` (keyed on AniList ids like ani-cli; entries from 0.1.x are converted when you open them), `covers.txt` (the history's cover pictures, kept apart so `history.txt` keeps its format), `config.txt` (mode, subtitles, `maxq=`, `wide=`, `subsize=`, `ui=gui|text`, `pics=`, `vol=`), `log.txt` (links in it are shortened to host and file name, so a shared log contains no working stream link)
+- `history.txt` (keyed on AniList ids like ani-cli; entries from 0.1.x are converted when you open them), `covers.txt` (the history's cover pictures, kept apart so `history.txt` keeps its format), `config.txt` (mode, subtitles, `maxq=`, `wide=`, `subsize=`, `server=`, `ui=gui|text`, `pics=`, `vol=`), `log.txt` (links in it are shortened to host and file name, so a shared log contains no working stream link)
 - `debug` (empty file): verbose player log (decode times, A/V sync, network) with full links, for testing
 - `nol2` (empty file): run with the New 3DS L2 cache off
 

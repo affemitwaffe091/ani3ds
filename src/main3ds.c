@@ -131,11 +131,11 @@ static void logf_(const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------ touch settings */
-enum { S_MODE, S_SUBS, S_MAXQ, S_WIDE, S_SCREEN, S_SUBSIZE, S_COUNT };
+enum { S_MODE, S_SUBS, S_MAXQ, S_WIDE, S_SCREEN, S_SUBSIZE, S_SERVER, S_COUNT };
 typedef struct { int id, row; } slot_t;   /* row: setc row of the setting's text */
-static int g_hit_row[S_COUNT] = { -9, -9, -9, -9, -9, -9 };   /* screen text row (0-29) where each setting was drawn */
+static int g_hit_row[S_COUNT] = { -9, -9, -9, -9, -9, -9, -9 };   /* screen text row (0-29) where each setting was drawn */
 /* no bottom screen slot: it goes off only while a video plays, with SELECT */
-static const slot_t menu_slots[] = { { S_MODE, 1 }, { S_SUBS, 3 }, { S_MAXQ, 5 }, { S_WIDE, 7 }, { S_SUBSIZE, 9 } };
+static const slot_t menu_slots[] = { { S_MODE, 1 }, { S_SUBS, 3 }, { S_MAXQ, 5 }, { S_WIDE, 7 }, { S_SUBSIZE, 9 }, { S_SERVER, 11 } };
 static const slot_t play_slots[] = { { S_SUBS, 4 }, { S_WIDE, 6 }, { S_SUBSIZE, 8 } };
 #define NSLOTS(v) ((int)(sizeof v / sizeof *v))
 
@@ -158,6 +158,17 @@ static void apply_setting(int id)
     case S_WIDE: g_wide = !g_wide; break;
     case S_SCREEN: g_bot_off = !g_bot_off; bottom_light(!g_bot_off); break;
     case S_SUBSIZE: g_subsize = 100; overlay_set_size(100); break;   /* the "reset" button */
+    case S_SERVER: {
+        SwkbdState kb;
+        char buf[256];
+        swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, sizeof buf - 1);
+        swkbdSetHintText(&kb, "https://miruro.example");
+        swkbdSetInitialText(&kb, ani_base());
+        swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+        if (swkbdInputText(&kb, buf, sizeof buf) == SWKBD_BUTTON_CONFIRM)
+            if (!ani_set_base(buf)) logf_("invalid server URL\n");
+        break;
+    }
     }
     save_config();
 }
@@ -179,11 +190,20 @@ static int touched_slot(const slot_t *v, int n)
 
 static void draw_slots(const slot_t *v, int n)
 {
-    static const char *name[] = { "Audio", "Subtitles", "Max quality", "Top screen", "Bottom screen", "Subtitle size" };
+    static const char *name[] = { "Audio", "Subtitles", "Max quality", "Top screen", "Bottom screen", "Subtitle size", "Server" };
     consoleSelect(&setc);
     for (int i = 0; i < n; i++) {
         const char *a, *b;
         int first;
+        if (v[i].id == S_SERVER) {
+            char host[80];
+            const char *base = ani_base();
+            snprintf(host, sizeof host, "%.76s", base);
+            printf("\x1b[%d;1H\x1b[2K  %-14s\x1b[30;47m change \x1b[0m \x1b[2m%.38s\x1b[0m", v[i].row + 1,
+                   name[S_SERVER], host);
+            g_hit_row[S_SERVER] = (setc.windowY - 1) + (setc.cursorY - 1);
+            continue;
+        }
         if (v[i].id == S_SUBSIZE) {   /* value + reset button; D-pad up/down changes it while playing */
             printf("\x1b[%d;1H\x1b[2K  %-14s%3d%%  \x1b[30;47m reset \x1b[0m \x1b[2m\x18\x19 D-pad\x1b[0m", v[i].row + 1,
                    name[S_SUBSIZE], g_subsize);
@@ -304,7 +324,7 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\n", g_mode, g_subs_on, g_maxq, g_wide, g_subsize,
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nserver=%s\nui=%s\npics=%d\nvol=%d\n", g_mode, g_subs_on, g_maxq, g_wide, g_subsize, ani_base(),
             g_ui_text ? "text" : "gui", g_pics, vp_gain);
     fclose(f);
 }
@@ -313,7 +333,7 @@ static void load_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "r");
     if (!f) return;
-    char l[128];
+    char l[320];
     while (fgets(l, sizeof l, f)) {
         if (!strncmp(l, "mode=dub", 8)) strcpy(g_mode, "dub");
         if (!strncmp(l, "mode=sub", 8)) strcpy(g_mode, "sub");
@@ -321,6 +341,7 @@ static void load_config(void)
         if (!strncmp(l, "maxq=", 5)) g_maxq = atoi(l + 5) >= 720 ? 720 : 480;
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
         if (!strncmp(l, "subsize=", 8)) { overlay_set_size(atoi(l + 8)); g_subsize = overlay_size(); }
+        if (!strncmp(l, "server=", 7)) { l[strcspn(l, "\r\n")] = 0; ani_set_base(l + 7); }
         if (!strncmp(l, "ui=text", 7)) g_ui_text = 1;
         if (!strncmp(l, "ui=gui", 6)) g_ui_text = 0;
         if (!strncmp(l, "pics=", 5)) g_pics = atoi(l + 5) != 0;
