@@ -30,7 +30,7 @@ Since 0.3 it has a graphical interface that works like visiting miruro.cx: the s
 - Checks the servers of an episode and plays one that has a stream up to the chosen maximum; if it fails, the next one (continuing at the same spot)
 - Closing the lid pauses playback (buttons are ignored while it is closed); press A to continue after opening. If the console sleeps, playback reopens at the same spot after waking up
 - Uses the free RAM as buffer (about 65 MB: minutes of read-ahead, and jumps back or forward inside it play without downloading again)
-- Settings by touch on the bottom screen: sub/dub, subtitles, max quality, top screen 400 or 800 px wide (default 800), subtitle size reset, configurable miruro-compatible server
+- Settings by touch on the bottom screen: sub/dub, subtitles, max quality, top screen 400 or 800 px wide (default 800), subtitle size reset, configurable miruro-compatible server (select **Server** and tap **Edit** or press A to enter its URL with the 3DS keyboard; it is saved in `config.txt`)
 - 800 px mode: the New 3DS wide mode, twice the pixels across
 - Episode menu after playback: next, replay, previous, choose episode
 - Bottom screen: playback status and a frame counter (frames drawn / new pictures / decoded per second)

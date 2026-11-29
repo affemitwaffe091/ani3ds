@@ -1105,7 +1105,8 @@ static void bot_settings(void)
             break;
         case ST_SERVER: {
             gx_rrect(x, y, 124, 22, 11, RGB(C_PANEL2));
-            gx_text_fit(x + 6, y + 4, S_TINY, RGB(C_TEXT), ani_base(), 112);
+            gx_text_fit(x + 6, y + 4, S_TINY, RGB(C_TEXT), ani_base(), 76);
+            gx_text(x + 89, y + 4, S_TINY, RGB(C_ACC), "EDIT");
             hit(x, y, 124, 22, H_SET, i << 4 | 2);
             break;
         }
