@@ -15,6 +15,7 @@ int main(int argc, char **argv)
     int pick = argc > 2 ? atoi(argv[2]) : 0, epi = argc > 3 ? atoi(argv[3]) : 0;
     const char *mode = argc > 4 ? argv[4] : "sub";
     int maxq = argc > 5 ? atoi(argv[5]) : 720;
+    const char *sub_lang = argc > 6 ? argv[6] : "en";
     char err[256];
     net_log = lg;
     net_init(NULL);
@@ -29,7 +30,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < ne; i++) if (i < 3 || i >= ne - 2) printf("  ep %s '%s'\n", e[i].num, e[i].title);
     if (ne <= epi) return 1;
     source_t *src;
-    int ns = ani_sources(a[pick].id, e[epi].num, mode, &src, err, sizeof err);
+    int ns = ani_sources(a[pick].id, e[epi].num, mode, sub_lang, &src, err, sizeof err);
     printf("sources ep %s (%s): %d %s\n", e[epi].num, mode, ns, ns <= 0 ? err : "");
     for (int i = 0; i < ns; i++)
         printf("  [%d] %-4s %-5s %-24.24s hls %d ref %s origin %s subs %s\n", i, src[i].track, src[i].provider, src[i].server,

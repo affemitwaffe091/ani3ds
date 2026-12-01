@@ -15,7 +15,9 @@ extern int g_nhist;
 
 /* settings (config.txt) */
 extern char g_mode[8];      /* "sub" | "dub" */
-extern int g_subs_on, g_maxq, g_wide, g_subsize, g_bot_off;
+extern int g_subs_on, g_sub_lang, g_sub_source, g_maxq, g_wide, g_subsize, g_bot_off;
+extern char g_subdl_key[128];
+int app_edit_subdl_key(void);
 extern int g_ui_text;       /* classic text interface instead of the graphical one */
 extern int g_pics;          /* cover pictures in the graphical interface */
 void save_config(void);

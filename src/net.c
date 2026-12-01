@@ -114,7 +114,21 @@ char *net_get(const char *url, const char *referer, long *status, size_t *len, c
     return net_get2(url, referer, NULL, status, len, err, errlen);
 }
 
+static char *request(const char *url, const char *referer, const char *origin, int private_url,
+                     long *status, size_t *len, char *err, size_t errlen);
+
 char *net_get2(const char *url, const char *referer, const char *origin, long *status, size_t *len, char *err, size_t errlen)
+{
+    return request(url, referer, origin, 0, status, len, err, errlen);
+}
+
+char *net_get_private(const char *url, long *status, size_t *len, char *err, size_t errlen)
+{
+    return request(url, NULL, NULL, 1, status, len, err, errlen);
+}
+
+static char *request(const char *url, const char *referer, const char *origin, int private_url,
+                     long *status, size_t *len, char *err, size_t errlen)
 {
     CURL *e = curl_easy_init();
     struct curl_slist *hl = NULL;
@@ -143,7 +157,8 @@ char *net_get2(const char *url, const char *referer, const char *origin, long *s
     curl_slist_free_all(hl);
     if (rc != CURLE_OK) {
         if (err) snprintf(err, errlen, "%s", eb[0] ? eb : curl_easy_strerror(rc));
-        net_log("GET failed %.120s: %s\n", url, eb[0] ? eb : curl_easy_strerror(rc));
+        if (private_url) net_log("GET failed (private URL): %s\n", eb[0] ? eb : curl_easy_strerror(rc));
+        else net_log("GET failed %.120s: %s\n", url, eb[0] ? eb : curl_easy_strerror(rc));
         free(b.p);
         return NULL;
     }
