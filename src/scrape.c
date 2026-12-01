@@ -17,6 +17,31 @@
 #include "net.h"
 #include "js.h"
 
+static char g_ani_base[256] = ANI_BASE;
+
+const char *ani_base(void) { return g_ani_base; }
+
+int ani_set_base(const char *base)
+{
+    if (!base || !*base) return 0;
+    char v[256];
+    if (!strncmp(base, "http://", 7) || !strncmp(base, "https://", 8))
+        snprintf(v, sizeof v, "%s", base);
+    else
+        snprintf(v, sizeof v, "https://%s", base);
+    size_t n = strlen(v);
+    while (n > 8 && v[n - 1] == '/') v[--n] = 0;
+    if (!strncmp(v, "https://", 8)) {
+        if (!v[8]) return 0;
+    } else if (!strncmp(v, "http://", 7)) {
+        if (!v[7]) return 0;
+    } else return 0;
+    for (const char *p = v; *p; p++)
+        if (*p <= ' ' || *p == '\\') return 0;
+    snprintf(g_ani_base, sizeof g_ani_base, "%s", v);
+    return 1;
+}
+
 /* ------------------------------------------------------------ small helpers */
 
 static void set_err(char *err, size_t n, const char *fmt, const char *a)
@@ -290,8 +315,8 @@ int ani_search_page(const char *query, const char *cursor, anime_t **out, char *
     url_encode_query(query, q, sizeof q);
     if (cursor && *cursor) {
         url_encode_query(cursor, c, sizeof c);
-        snprintf(url, sizeof url, ANI_BASE "/search?q=%s&cursor=%s", q, c);
-    } else snprintf(url, sizeof url, ANI_BASE "/search?q=%s", q);
+        snprintf(url, sizeof url, "%s/search?q=%s&cursor=%s", ani_base(), q, c);
+    } else snprintf(url, sizeof url, "%s/search?q=%s", ani_base(), q);
     *out = NULL;
     if (next && ncap) next[0] = 0;
     jdoc *d = get_data(url, err, errlen);
@@ -323,7 +348,7 @@ int ani_home(home_t *h, char *err, size_t errlen)
         { "hero", is_spot }, { "sub", is_latest }, { "dub", is_latest }, { "airing", is_list }, { "upcoming", is_list },
     };
     memset(h, 0, sizeof *h);
-    jdoc *d = get_data(ANI_BASE "/", err, errlen);
+    jdoc *d = get_data(ani_base(), err, errlen);
     if (!d) return -1;
     int any = 0;
     for (int i = 0; i < HOME_N; i++) {
@@ -358,7 +383,7 @@ int ani_show(const char *id, anime_t *info, episode_t **out, char *err, size_t e
 {
     *out = NULL;
     char url[300];
-    snprintf(url, sizeof url, ANI_BASE "/watch/%s/x?ep=1", id);
+    snprintf(url, sizeof url, "%s/watch/%s/x?ep=1", ani_base(), id);
     jdoc *d = get_data(url, err, errlen);
     if (!d) return -1;
     const jval *m = info ? js_find(d, "media", is_media) : NULL;
@@ -422,22 +447,36 @@ int ani_episodes(const char *id, episode_t **out, char *err, size_t errlen)
 
 static int is_tracks(const jval *v) { return js_type(v) == J_ARR && js_get(js_at(v, 0), "track"); }
 
-/* ani-cli: language en / en-XX / eng / English, or a label starting with English */
-static int is_english(const jval *s)
+static int starts_language(const char *s, const char *name)
 {
-    const char *l = js_str(js_get(s, "language")), *lb = js_str(js_get(s, "label"));
-    if (l && (!strcmp(l, "en") || !strncmp(l, "en-", 3) || !strcmp(l, "eng") || !strcasecmp(l, "english"))) return 1;
-    return lb && !strncasecmp(lb, "english", 7);
+    return s && !strncasecmp(s, name, strlen(name));
 }
 
-/* the first English track, or the last English one marked default */
-static const char *english_subs(const jval *prov)
+/* Accept language codes and common human-readable names used by subtitle providers. */
+static int is_subtitle_language(const jval *s, const char *lang)
+{
+    const char *l = js_str(js_get(s, "language")), *lb = js_str(js_get(s, "label"));
+    if (!strcmp(lang, "es")) {
+        return (l && (!strcasecmp(l, "es") || !strncasecmp(l, "es-", 3) ||
+                      !strncasecmp(l, "es_", 3) || !strcasecmp(l, "spa") ||
+                      !strcasecmp(l, "spanish") || !strcasecmp(l, "español") ||
+                      !strcasecmp(l, "espanol"))) ||
+               starts_language(lb, "spanish") || starts_language(lb, "español") ||
+               starts_language(lb, "espanol");
+    }
+    return (l && (!strcasecmp(l, "en") || !strncasecmp(l, "en-", 3) ||
+                  !strncasecmp(l, "en_", 3) || !strcasecmp(l, "eng") ||
+                  !strcasecmp(l, "english"))) || starts_language(lb, "english");
+}
+
+/* The first matching track, or the last matching one marked default. */
+static const char *language_subs(const jval *prov, const char *lang)
 {
     const char *pick = NULL;
     for (const jslot *s = js_first(js_get(prov, "subtitles")); s; s = js_next(s)) {
         const jval *t = js_val(s);
         const char *f = js_str(js_get(t, "file"));
-        if (!f || !f[0] || !is_english(t)) continue;
+        if (!f || !f[0] || !is_subtitle_language(t, lang)) continue;
         if (!pick || js_true(js_get(t, "default"))) pick = f;
     }
     return pick;
@@ -451,9 +490,10 @@ static void origin_of(const char *url, char *out, size_t cap)
     snprintf(out, cap, "%.*s", (int)n, url);
 }
 
-static int add_provider(const char *track, const jval *prov, int want_subs, source_t **v, int *n, int *cap)
+static int add_provider(const char *track, const jval *prov, int want_subs, const char *sub_lang,
+                        source_t **v, int *n, int *cap)
 {
-    const char *subs = english_subs(prov);
+    const char *subs = language_subs(prov, sub_lang);
     if ((want_subs == 1 && !subs) || (want_subs == 0 && subs)) return 0;
     const char *pname = js_str(js_get(prov, "provider"));
     int added = 0;
@@ -490,16 +530,16 @@ static int add_provider(const char *track, const jval *prov, int want_subs, sour
     return added;
 }
 
-int ani_sources(const char *id, const char *ep, const char *mode, source_t **out, char *err, size_t errlen)
+int ani_sources(const char *id, const char *ep, const char *mode, const char *sub_lang,
+                source_t **out, char *err, size_t errlen)
 {
     *out = NULL;
     char url[300];
-    snprintf(url, sizeof url, ANI_BASE "/watch/%s/x?ep=%s", id, ep);
+    snprintf(url, sizeof url, "%s/watch/%s/x?ep=%s", ani_base(), id, ep);
     jdoc *d = get_data(url, err, errlen);
     if (!d) return -1;
     const jval *tracks = js_find(d, "tracks", is_tracks);
-    /* ani-cli tries ssub, then sub; here: soft subs with an English track, then hard subs,
-     * then soft subs without English text. dub is dub only. */
+    /* Prefer soft subs in the selected language, then hard subs, then no soft subs. */
     static const struct { const char *track; int subs; } sub_order[] = { { "ssub", 1 }, { "sub", -1 }, { "ssub", 0 } },
                                                           dub_order[] = { { "dub", -1 } };
     int dub = !strcmp(mode, "dub");
@@ -514,7 +554,7 @@ int ani_sources(const char *id, const char *ep, const char *mode, source_t **out
             const char *name = js_str(js_get(tr, "track"));
             if (!name || strcmp(name, want)) continue;
             for (const jslot *pv = js_first(js_get(tr, "providers")); pv; pv = js_next(pv))
-                add_provider(name, js_val(pv), ws, &v, &n, &cap);
+                add_provider(name, js_val(pv), ws, sub_lang, &v, &n, &cap);
         }
     }
     js_free(d);
@@ -584,7 +624,7 @@ int ani_pick(source_t *v, int n, int maxq, char *err, size_t errlen)
     const source_t *skip = NULL;
     for (int i = 0; i < n && probes < 8; i++) {
         source_t *s = &v[i];
-        /* groups (soft subs, hard subs, soft without English) are in preference order:
+        /* groups (soft subs, hard subs, soft without the selected language) are in preference order:
          * a fitting stream of an earlier group wins over a taller one of a later group */
         if (best >= 0 && !same_group(&v[best], s)) break;
         if (s->height == -3) continue;   /* failed to play */

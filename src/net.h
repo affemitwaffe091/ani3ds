@@ -11,6 +11,8 @@ void net_exit(void);
 char *net_get(const char *url, const char *referer, long *status, size_t *len, char *err, size_t errlen);
 /* same, with an Origin header (may be NULL) */
 char *net_get2(const char *url, const char *referer, const char *origin, long *status, size_t *len, char *err, size_t errlen);
+/* Like GET, but suppress the URL from logs (for URLs containing credentials). */
+char *net_get_private(const char *url, long *status, size_t *len, char *err, size_t errlen);
 
 /* log sink, set by the app */
 extern void (*net_log)(const char *fmt, ...);

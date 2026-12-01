@@ -271,7 +271,7 @@ static int g_hsel;
 static scr_t g_hist_sy;
 
 /* settings tab */
-enum { ST_MODE, ST_SUBS, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_UI, ST_N };
+enum { ST_MODE, ST_SUBS, ST_SUBLANG, ST_SUBSOURCE, ST_SUBDLKEY, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_UI, ST_SERVER, ST_N };
 static int g_ssel;
 
 /* the anime page */
@@ -694,6 +694,14 @@ static void set_change(int i, int v)   /* v: option 0 / 1, or -1 / +1 for the si
     switch (i) {
     case ST_MODE: strcpy(g_mode, v == 2 ? (strcmp(g_mode, "sub") ? "sub" : "dub") : v ? "dub" : "sub"); break;
     case ST_SUBS: g_subs_on = v == 2 ? !g_subs_on : !v; break;
+    case ST_SUBLANG: g_sub_lang = v == 2 ? !g_sub_lang : v; break;
+    case ST_SUBSOURCE: g_sub_source = v == 2 ? !g_sub_source : v; break;
+    case ST_SUBDLKEY: {
+        int r = app_edit_subdl_key();
+        if (r > 0) toast("SubDL key saved", 0);
+        else if (r < 0) toast("Invalid SubDL key", 1);
+        break;
+    }
     case ST_MAXQ: g_maxq = v == 2 ? (g_maxq == 480 ? 720 : 480) : v ? 720 : 480; break;
     case ST_WIDE: g_wide = v == 2 ? !g_wide : v; gx_set_wide(g_wide); break;
     case ST_SUBSIZE:
@@ -704,6 +712,19 @@ static void set_change(int i, int v)   /* v: option 0 / 1, or -1 / +1 for the si
     case ST_UI:   /* the classic text interface (SELECT there comes back) */
         if (v == 1 || v == 2) { g_ui_text = 1; g_switch = 1; save_config(); }
         return;
+    case ST_SERVER: {
+        SwkbdState kb;
+        char buf[256];
+        swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, sizeof buf - 1);
+        swkbdSetHintText(&kb, "https://miruro.example");
+        swkbdSetInitialText(&kb, ani_base());
+        swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+        if (swkbdInputText(&kb, buf, sizeof buf) == SWKBD_BUTTON_CONFIRM) {
+            if (ani_set_base(buf)) toast("Server changed", 0);
+            else toast("Invalid server URL", 1);
+        }
+        break;
+    }
     }
     save_config();
     g_dirty = 1;
@@ -845,7 +866,9 @@ static void top_settings(void)
     float y = 30;
     gx_text(16, y, S_TITLE, RGB(C_TEXT), "ani3ds " VERSION);
     y += gx_line_h(S_TITLE);
-    gx_text(16, y, S_SMALL, RGB(C_SUB), "ani-cli for the New 3DS \xc2\xb7 source: miruro.cx \xc2\xb7 GPL-3.0");
+    char source[220];
+    snprintf(source, sizeof source, "ani-cli for the New 3DS \xc2\xb7 source: %s \xc2\xb7 GPL-3.0", ani_base());
+    gx_text_fit(16, y, S_SMALL, RGB(C_SUB), source, TOP_W - 32);
     y += gx_line_h(S_SMALL) + 10;
     static const char *const help[] = {
         "Browsing", "D-pad / Circle Pad move, A open, B back, L / R tabs, X search",
@@ -1047,40 +1070,49 @@ static void bot_history(void)
 
 static void seg2(float x, float y, float w, const char *a, const char *b, int first, int row)
 {
-    gx_rrect(x, y, w * 2, 22, 11, RGB(C_PANEL2));
-    gx_rrect(first ? x : x + w, y, w, 22, 11, RGB(C_ACC));
-    gx_text_c(x + w / 2, y + 4, S_SMALL, RGB(first ? C_TEXT : C_SUB), a);
-    gx_text_c(x + w + w / 2, y + 4, S_SMALL, RGB(first ? C_SUB : C_TEXT), b);
-    hit(x, y, w, 22, H_SET, row << 4 | 0);
-    hit(x + w, y, w, 22, H_SET, row << 4 | 1);
+    gx_rrect(x, y, w * 2, 18, 9, RGB(C_PANEL2));
+    gx_rrect(first ? x : x + w, y, w, 18, 9, RGB(C_ACC));
+    gx_text_c(x + w / 2, y + 2, S_SMALL, RGB(first ? C_TEXT : C_SUB), a);
+    gx_text_c(x + w + w / 2, y + 2, S_SMALL, RGB(first ? C_SUB : C_TEXT), b);
+    hit(x, y, w, 18, H_SET, row << 4 | 0);
+    hit(x + w, y, w, 18, H_SET, row << 4 | 1);
 }
 
 static void bot_settings(void)
 {
     static const char *const names[ST_N] = {
-        "Audio", "Subtitles", "Max quality", "Top screen", "Subtitle size", "Cover pictures", "Interface",
+        "Audio", "Subtitles", "Subtitle language", "Subtitle source", "SubDL API key", "Max quality", "Top screen", "Subtitle size", "Cover pictures", "Interface", "Server",
     };
-    float y = TAB_H + 9, rh = 28;
+    float y = TAB_H + 3, rh = 18;
     for (int i = 0; i < ST_N; i++, y += rh) {
         int f = i == g_ssel;
         if (f) gx_rrect(4, y - 2, BOT_W - 8, rh - 1, 8, RGB(C_PANEL));
-        gx_text(14, y + 3, S_BODY, RGB(f ? C_TEXT : C_SUB), names[i]);
+        gx_text(14, y + 2, S_BODY, RGB(f ? C_TEXT : C_SUB), names[i]);
         float x = BOT_W - 12 - 2 * 62;
         switch (i) {
         case ST_MODE: seg2(x, y, 62, "Sub", "Dub", !strcmp(g_mode, "sub"), i); break;
         case ST_SUBS: seg2(x, y, 62, "On", "Off", g_subs_on, i); break;
+        case ST_SUBLANG: seg2(x, y, 62, "English", "Spanish", !g_sub_lang, i); break;
+        case ST_SUBSOURCE: seg2(x, y, 62, "Stream", "SubDL", !g_sub_source, i); break;
+        case ST_SUBDLKEY: {
+            gx_rrect(x, y, 124, 18, 9, RGB(C_PANEL2));
+            gx_text_fit(x + 6, y + 2, S_TINY, RGB(C_TEXT), g_subdl_key[0] ? "Configured" : "Set API key", 76);
+            gx_text(x + 89, y + 2, S_TINY, RGB(C_ACC), "EDIT");
+            hit(x, y, 124, 18, H_SET, i << 4 | 2);
+            break;
+        }
         case ST_MAXQ: seg2(x, y, 62, "480p", "720p", g_maxq == 480, i); break;
         case ST_WIDE: seg2(x, y, 62, "400 px", "800 px", !g_wide, i); break;
         case ST_SUBSIZE: {
             char t[16];
             snprintf(t, sizeof t, "%d%%", g_subsize);
-            gx_rrect(x, y, 124, 22, 11, RGB(C_PANEL2));
-            gx_text_c(x + 14, y + 2, S_BODY, RGB(C_TEXT), "-");
-            gx_text_c(x + 62, y + 4, S_SMALL, RGB(C_TEXT), t);
-            gx_text_c(x + 110, y + 2, S_BODY, RGB(C_TEXT), "+");
-            hit(x, y, 40, 22, H_SET, i << 4 | 2);
-            hit(x + 40, y, 44, 22, H_SET, i << 4 | 4);
-            hit(x + 84, y, 40, 22, H_SET, i << 4 | 3);
+            gx_rrect(x, y, 124, 18, 9, RGB(C_PANEL2));
+            gx_text_c(x + 14, y, S_BODY, RGB(C_TEXT), "-");
+            gx_text_c(x + 62, y + 2, S_SMALL, RGB(C_TEXT), t);
+            gx_text_c(x + 110, y, S_BODY, RGB(C_TEXT), "+");
+            hit(x, y, 40, 18, H_SET, i << 4 | 2);
+            hit(x + 40, y, 44, 18, H_SET, i << 4 | 4);
+            hit(x + 84, y, 40, 18, H_SET, i << 4 | 3);
             break;
         }
         case ST_PICS: seg2(x, y, 62, "On", "Off", g_pics, i); break;
@@ -1088,6 +1120,13 @@ static void bot_settings(void)
             seg2(x, y, 62, "Graphic", "Classic", 1, i);
             gx_text(14 + gx_text_w(names[i], S_BODY) + 6, y + 5, S_TINY, RGB(C_DIM), "SELECT");
             break;
+        case ST_SERVER: {
+            gx_rrect(x, y, 124, 18, 9, RGB(C_PANEL2));
+            gx_text_fit(x + 6, y + 2, S_TINY, RGB(C_TEXT), ani_base(), 76);
+            gx_text(x + 89, y + 2, S_TINY, RGB(C_ACC), "EDIT");
+            hit(x, y, 124, 18, H_SET, i << 4 | 2);
+            break;
+        }
         }
     }
 }
@@ -1517,6 +1556,10 @@ static void keys_settings(u32 k)
         if (k & KEY_LEFT) set_change(g_ssel, -1);
         if (k & KEY_RIGHT) set_change(g_ssel, 1);
         if (k & KEY_A) set_change(g_ssel, 2);
+        return;
+    }
+    if (g_ssel == ST_SERVER || g_ssel == ST_SUBDLKEY) {
+        if (k & (KEY_A | KEY_LEFT | KEY_RIGHT)) set_change(g_ssel, 2);
         return;
     }
     if (k & KEY_LEFT) set_change(g_ssel, 0);

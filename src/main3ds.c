@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "net.h"
 #include "scrape.h"
+#include "subdl.h"
 #include "subs.h"
 #include "overlay.h"
 #include "vp.h"
@@ -42,6 +43,9 @@ int g_nhist;
 
 char g_mode[8] = "sub";
 int g_subs_on = 1;
+int g_sub_lang;          /* 0 English, 1 Spanish */
+int g_sub_source;        /* 0 stream provider, 1 SubDL */
+char g_subdl_key[128];
 int g_maxq = 480;        /* largest stream height to pick when smaller ones exist */
 int g_wide = 1;                 /* 800 px top screen (videos and the graphical interface) */
 int g_subsize = 100;     /* subtitle size in percent (D-pad up/down while playing) */
@@ -131,11 +135,11 @@ static void logf_(const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------ touch settings */
-enum { S_MODE, S_SUBS, S_MAXQ, S_WIDE, S_SCREEN, S_SUBSIZE, S_COUNT };
+enum { S_MODE, S_SUBS, S_SUBLANG, S_SUBSOURCE, S_SUBDLKEY, S_MAXQ, S_WIDE, S_SCREEN, S_SUBSIZE, S_SERVER, S_COUNT };
 typedef struct { int id, row; } slot_t;   /* row: setc row of the setting's text */
-static int g_hit_row[S_COUNT] = { -9, -9, -9, -9, -9, -9 };   /* screen text row (0-29) where each setting was drawn */
+static int g_hit_row[S_COUNT];   /* screen text row (0-29) where each setting was drawn */
 /* no bottom screen slot: it goes off only while a video plays, with SELECT */
-static const slot_t menu_slots[] = { { S_MODE, 1 }, { S_SUBS, 3 }, { S_MAXQ, 5 }, { S_WIDE, 7 }, { S_SUBSIZE, 9 } };
+static const slot_t menu_slots[] = { { S_MODE, 0 }, { S_SUBS, 1 }, { S_SUBLANG, 2 }, { S_SUBSOURCE, 3 }, { S_SUBDLKEY, 4 }, { S_MAXQ, 5 }, { S_WIDE, 6 }, { S_SUBSIZE, 7 }, { S_SERVER, 8 } };
 static const slot_t play_slots[] = { { S_SUBS, 4 }, { S_WIDE, 6 }, { S_SUBSIZE, 8 } };
 #define NSLOTS(v) ((int)(sizeof v / sizeof *v))
 
@@ -154,12 +158,47 @@ static void apply_setting(int id)
     switch (id) {
     case S_MODE: strcpy(g_mode, strcmp(g_mode, "sub") ? "sub" : "dub"); break;
     case S_SUBS: g_subs_on = !g_subs_on; break;
+    case S_SUBLANG: g_sub_lang = !g_sub_lang; break;
+    case S_SUBSOURCE: g_sub_source = !g_sub_source; break;
+    case S_SUBDLKEY: app_edit_subdl_key(); break;
     case S_MAXQ: g_maxq = g_maxq == 480 ? 720 : 480; break;
     case S_WIDE: g_wide = !g_wide; break;
     case S_SCREEN: g_bot_off = !g_bot_off; bottom_light(!g_bot_off); break;
     case S_SUBSIZE: g_subsize = 100; overlay_set_size(100); break;   /* the "reset" button */
+    case S_SERVER: {
+        SwkbdState kb;
+        char buf[256];
+        swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, sizeof buf - 1);
+        swkbdSetHintText(&kb, "https://miruro.example");
+        swkbdSetInitialText(&kb, ani_base());
+        swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+        if (swkbdInputText(&kb, buf, sizeof buf) == SWKBD_BUTTON_CONFIRM)
+            if (!ani_set_base(buf)) logf_("invalid server URL\n");
+        break;
+    }
     }
     save_config();
+}
+
+int app_edit_subdl_key(void)
+{
+    SwkbdState kb;
+    char buf[sizeof g_subdl_key] = "";
+    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, sizeof buf - 1);
+    swkbdSetHintText(&kb, "SubDL API key");
+    swkbdSetInitialText(&kb, g_subdl_key);
+    swkbdSetValidation(&kb, SWKBD_ANYTHING, 0, 0);
+    if (swkbdInputText(&kb, buf, sizeof buf) != SWKBD_BUTTON_CONFIRM) return 0;
+    for (const char *p = buf; *p; p++) {
+        int valid = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                    (*p >= '0' && *p <= '9') || *p == '-' || *p == '_';
+        if (!valid) {
+            logf_("invalid SubDL API key\n");
+            return -1;
+        }
+    }
+    snprintf(g_subdl_key, sizeof g_subdl_key, "%s", buf);
+    return 1;
 }
 
 /* setting under the touched point, or -1: the nearest drawn setting within one text row
@@ -179,11 +218,26 @@ static int touched_slot(const slot_t *v, int n)
 
 static void draw_slots(const slot_t *v, int n)
 {
-    static const char *name[] = { "Audio", "Subtitles", "Max quality", "Top screen", "Bottom screen", "Subtitle size" };
+    static const char *name[] = { "Audio", "Subtitles", "Subtitle lang.", "Subs source", "SubDL key", "Max quality", "Top screen", "Bottom screen", "Subtitle size", "Server" };
     consoleSelect(&setc);
     for (int i = 0; i < n; i++) {
         const char *a, *b;
         int first;
+        if (v[i].id == S_SERVER) {
+            char host[80];
+            const char *base = ani_base();
+            snprintf(host, sizeof host, "%.76s", base);
+            printf("\x1b[%d;1H\x1b[2K  %-14s\x1b[30;47m change \x1b[0m \x1b[2m%.38s\x1b[0m", v[i].row + 1,
+                   name[S_SERVER], host);
+            g_hit_row[S_SERVER] = (setc.windowY - 1) + (setc.cursorY - 1);
+            continue;
+        }
+        if (v[i].id == S_SUBDLKEY) {
+            printf("\x1b[%d;1H\x1b[2K  %-14s%s\x1b[0m", v[i].row + 1, name[S_SUBDLKEY],
+                   g_subdl_key[0] ? "\x1b[2m set / edit" : "\x1b[30;47m set key");
+            g_hit_row[S_SUBDLKEY] = (setc.windowY - 1) + (setc.cursorY - 1);
+            continue;
+        }
         if (v[i].id == S_SUBSIZE) {   /* value + reset button; D-pad up/down changes it while playing */
             printf("\x1b[%d;1H\x1b[2K  %-14s%3d%%  \x1b[30;47m reset \x1b[0m \x1b[2m\x18\x19 D-pad\x1b[0m", v[i].row + 1,
                    name[S_SUBSIZE], g_subsize);
@@ -193,6 +247,8 @@ static void draw_slots(const slot_t *v, int n)
         switch (v[i].id) {
         case S_MODE: a = "sub"; b = "dub"; first = !strcmp(g_mode, "sub"); break;
         case S_SUBS: a = "on"; b = "off"; first = g_subs_on; break;
+        case S_SUBLANG: a = "English"; b = "Spanish"; first = !g_sub_lang; break;
+        case S_SUBSOURCE: a = "Stream"; b = "SubDL"; first = !g_sub_source; break;
         case S_MAXQ: a = "480p"; b = "720p"; first = g_maxq == 480; break;
         case S_WIDE: a = "400 px"; b = "800 px"; first = !g_wide; break;
         default: a = "on"; b = "off"; first = !g_bot_off; break;
@@ -304,7 +360,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\n", g_mode, g_subs_on, g_maxq, g_wide, g_subsize,
+    fprintf(f, "mode=%s\nsubs=%d\nsublang=%s\nsubsource=%s\nsubdl_key=%s\nmaxq=%d\nwide=%d\nsubsize=%d\nserver=%s\nui=%s\npics=%d\nvol=%d\n", g_mode, g_subs_on, g_sub_lang ? "es" : "en",
+            g_sub_source ? "subdl" : "stream", g_subdl_key, g_maxq, g_wide, g_subsize, ani_base(),
             g_ui_text ? "text" : "gui", g_pics, vp_gain);
     fclose(f);
 }
@@ -313,14 +370,29 @@ static void load_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "r");
     if (!f) return;
-    char l[128];
+    char l[320];
     while (fgets(l, sizeof l, f)) {
         if (!strncmp(l, "mode=dub", 8)) strcpy(g_mode, "dub");
         if (!strncmp(l, "mode=sub", 8)) strcpy(g_mode, "sub");
         if (!strncmp(l, "subs=", 5)) g_subs_on = atoi(l + 5) != 0;
+        if (!strncmp(l, "sublang=es", 10)) g_sub_lang = 1;
+        if (!strncmp(l, "sublang=en", 10)) g_sub_lang = 0;
+        if (!strncmp(l, "subsource=subdl", 15)) g_sub_source = 1;
+        if (!strncmp(l, "subsource=stream", 16)) g_sub_source = 0;
+        if (!strncmp(l, "subdl_key=", 10)) {
+            char *key = l + 10;
+            key[strcspn(key, "\r\n")] = 0;
+            int valid = 1;
+            for (const char *p = key; *p; p++) {
+                if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                      (*p >= '0' && *p <= '9') || *p == '-' || *p == '_')) valid = 0;
+            }
+            if (valid) snprintf(g_subdl_key, sizeof g_subdl_key, "%s", key);
+        }
         if (!strncmp(l, "maxq=", 5)) g_maxq = atoi(l + 5) >= 720 ? 720 : 480;
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
         if (!strncmp(l, "subsize=", 8)) { overlay_set_size(atoi(l + 8)); g_subsize = overlay_size(); }
+        if (!strncmp(l, "server=", 7)) { l[strcspn(l, "\r\n")] = 0; ani_set_base(l + 7); }
         if (!strncmp(l, "ui=text", 7)) g_ui_text = 1;
         if (!strncmp(l, "ui=gui", 6)) g_ui_text = 0;
         if (!strncmp(l, "pics=", 5)) g_pics = atoi(l + 5) != 0;
@@ -693,7 +765,7 @@ int play_episode(int ei, char *msg, size_t msglen)
         busy("finding servers");
         free(g_src);
         g_src = NULL;
-        g_nsrc = ani_sources(g_show.id, e->num, g_mode, &g_src, err, sizeof err);
+        g_nsrc = ani_sources(g_show.id, e->num, g_mode, g_sub_lang ? "es" : "en", &g_src, err, sizeof err);
         if (g_nsrc <= 0) { snprintf(msg, msglen, "Episode %s: %s", e->num, err); return -1; }
         logf_("%d servers\n", g_nsrc);
         for (;;) {
@@ -709,7 +781,27 @@ int play_episode(int ei, char *msg, size_t msglen)
             }
             logf_("server %s/%s %dp (%s)\n", s->provider, s->server, s->height,
                   !strcmp(s->track, "ssub") ? (s->subs[0] ? "soft subs" : "no subs") : !strcmp(s->track, "sub") ? "hard subs" : "dub");
-            if (strcmp(g_subs_url, s->subs)) {   /* subtitles belong to the provider */
+            if (g_sub_source) {
+                char cache_key[160];
+                snprintf(cache_key, sizeof cache_key, "subdl:%s:%s:%s",
+                         g_show.id, e->num, g_sub_lang ? "es" : "en");
+                if (strcmp(g_subs_url, cache_key)) {
+                    subs_free(&g_subs);
+                    overlay_reset();
+                    snprintf(g_subs_url, sizeof g_subs_url, "%s", cache_key);
+                    busy("searching SubDL");
+                    char *v = subdl_fetch(g_show.title, e->num, g_sub_lang ? "es" : "en",
+                                          g_subdl_key, err, sizeof err);
+                    if (v) {
+                        int cues = subs_parse(&g_subs, v);
+                        logf_("SubDL: %d subtitle lines\n", cues);
+                        if (!cues) logf_("SubDL subtitle format not supported\n");
+                    } else {
+                        logf_("SubDL subtitles failed: %s\n", err);
+                    }
+                    free(v);
+                }
+            } else if (strcmp(g_subs_url, s->subs)) {   /* subtitles belong to the provider */
                 subs_free(&g_subs);
                 overlay_reset();
                 snprintf(g_subs_url, sizeof g_subs_url, "%s", s->subs);

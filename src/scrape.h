@@ -6,6 +6,10 @@
 
 #define ANI_BASE "https://miruro.cx"
 
+/* change the upstream miruro-compatible site used for anime requests */
+const char *ani_base(void);
+int ani_set_base(const char *base);
+
 /* all text is UTF-8 (the classic console UI converts to its charset when printing) */
 typedef struct {
     char id[96];         /* miruro show id (used in /watch/<id>/..) */
@@ -47,7 +51,7 @@ typedef struct {
     char url[1536];      /* hls master playlist (or a direct file) */
     char referer[256], origin[128];
     int hls;
-    char subs[1024];     /* this provider's English subtitle file, or "" */
+    char subs[1024];     /* this provider's selected-language subtitle file, or "" */
     int height;          /* set by ani_pick: 0 not checked, >0 best fitting variant, -1 none fits, -2 failed;
                           * the caller sets -3 when playback failed, so the next ani_pick skips it */
     int width;
@@ -69,7 +73,8 @@ int ani_show(const char *id, anime_t *info, episode_t **out, char *err, size_t e
 int ani_home(home_t *h, char *err, size_t errlen);
 void ani_home_free(home_t *h);
 /* every server for one episode, in the order they should be tried */
-int ani_sources(const char *id, const char *ep, const char *mode /* "sub" | "dub" */, source_t **out, char *err, size_t errlen);
+int ani_sources(const char *id, const char *ep, const char *mode /* "sub" | "dub" */,
+                const char *sub_lang /* "en" | "es" */, source_t **out, char *err, size_t errlen);
 /* check master playlists and return the source to play: in the first group (track + subs)
  * that has anything fitting, the first one with a variant of exactly maxq, else the tallest
  * that fits (<= maxq, H.264). Sources with height -3 (failed to play) are skipped. */
