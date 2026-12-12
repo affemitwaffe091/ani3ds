@@ -1,6 +1,6 @@
 # ani3ds
 
-ani-cli for the **New 3DS**: search anime, pick an episode and stream it, with subtitles, entirely on the console (no PC or server needed). Video is decoded by the New 3DS hardware decoder (MVD) and scaled to the screen by the GPU, audio is decoded by ffmpeg on the CPU and played through the DSP.
+ani-cli for the **New 3DS**: search anime, stream or download episodes with subtitles, entirely on the console (no PC or server needed). Video is decoded by the New 3DS hardware decoder (MVD) and scaled to the screen by the GPU, audio is decoded by ffmpeg on the CPU and played through the DSP.
 
 Uses the same source as ani-cli 5.2 (miruro).
 
@@ -26,7 +26,7 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 - Clean picture: the GPU scales the video to the screen with smoothing (no line patterns in dark scenes)
 - 720p is shrunk to half size by the hardware decoder and then scaled by the GPU, so even busy 3D CG shows play at full frame rate
 - Picture and sound stay in sync: if the decoder can't keep up, it leaves out single frames that nothing else depends on instead of falling behind
-- Survives short Wi-Fi drops: downloads wait for the connection and resume where they broke off
+- Downloads wait for Wi-Fi to return and reuse committed HLS segments.
 - Seeking lands on the keyframe at or just before the target (up to a few seconds early), so the picture starts at once
 - Max quality sets the preferred upper limit. Lower-resolution streams can still play when available. The playback panel shows the actual height.
 - If a server fails, the next one can continue at the saved position.
@@ -82,7 +82,7 @@ Partial HLS downloads use a compact manifest-bound resume index. On resumption, 
 - Finite unencrypted HLS with muxed or separate audio/video is stored locally (MPEG-TS, supported AAC and whole fMP4 resources). Other formats, including unsupported playlist tags, use the existing lossless MP4 remux fallback. That fallback restarts an unfinished episode instead of resuming individual segments.
 - Green dots identify downloaded episodes; orange dots identify queued episodes. New downloads save available subtitles and AniSkip timestamps. Offline playback reads both from the SD card. Older files without timestamps still play.
 - Saved episodes are grouped by title and language, then sorted by episode number. The top screen shows the last saved position for an unfinished episode. Press **X** during offline playback or tap **Next** to play the next consecutive numbered episode in the same language and audio mode. If it is missing, the current video continues.
-- New HLS downloads group resources in folders of 32 to avoid slow FAT directory lookups. Older flat downloads remain readable and resumable. The library checks individual segments when you start playback. If an episode is incomplete, remove that entry and download it again. A temporary playlist request failure preserves completed segments for retry.
+- HLS downloads that cannot use packed TS storage use the file-based cache; grouped caches keep at most 32 resources per folder. Older flat caches remain readable and resumable. The library validates saved media and indexes before playback. Temporary playlist request failures preserve completed segments for retry.
 - Saved files and the queue live in `sdmc:/3ds/ani3ds/downloads/`. Legacy saved MP4 episodes remain supported. The library/queue limit is 256 entries and the per-episode safety limit is about 2 GiB.
 
 The download manager retains 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and a 4 MiB socket-service pool (2 MiB fallback). The existing MP4 fallback retains its tested HLS prefetch policy. Download-specific socket settings do not change the streaming player.
@@ -107,7 +107,7 @@ The player looks up the MyAnimeList ID and episode number on [AniSkip](https://a
 ## Controls
 **Graphical interface:** D-pad / Circle Pad move, A open, B back, L / R switch tabs, X search, Y refresh (Home) / remove (History), START exit; touch works everywhere
 
-**Anime page:** A play the selected episode, Y synopsis / episode, L / R previous / next 100 episodes, tap SUB / DUB to switch
+**Anime page:** A play the selected episode, X scan subtitles, Y synopsis / episode, L / R previous / next 100 episodes, tap SUB / DUB to switch, tap Download to queue episodes
 
 **Classic interface (home):** A continue, X search (scroll past the last result for more), Y remove from history; settings: tap them on the bottom screen
 
@@ -134,12 +134,12 @@ Or download `ani3ds.cia` from [Releases](https://github.com/affemitwaffe091/ani3
 
 ## Files on the SD card (`sdmc:/3ds/ani3ds/`)
 - `history.txt` holds watch history keyed by AniList ID, `covers.txt` holds cover URLs, and `config.txt` holds app preferences.
-- **Settings → Debug logging** is off by default. Turning it on writes decode timings, A/V sync, network details, and stream URLs to `log.txt`. A new log starts each time logging is enabled or the app starts with logging on.
+- **Settings → Debug logging** is off by default. Turning it on writes decode timings, A/V sync, network details, storage errors, and stream URLs to `log.txt`. Logs may contain temporary signed URLs; redact them before sharing. A new log starts each time logging is enabled or the app starts with logging on.
 - `nol2` (empty file): run with the New 3DS L2 cache off
 
 ## Building
 
-Before publishing a stable release, set `VERSION` in `src/app.h` to the release number (for example `0.3.4`) and use the matching GitHub tag (for example `v0.3.4`). The Home notice compares numeric versions against GitHub’s latest release.
+Before publishing a release, set `VERSION` in `src/app.h` to the release number and use the matching GitHub tag. Increment the CIA RemasterVersion in `3ds/ani3ds.rsf` for upgrades. The Home notice compares numeric versions against GitHub’s latest release.
 
 Needs devkitARM + libctru, citro2d/citro3d, the 3DS portlibs (curl, mbedtls, zlib, libjpeg-turbo, libpng), makerom (Project_CTR), bannertool and a CA bundle; the paths are set at the top of the `Makefile`.
 
@@ -147,7 +147,7 @@ ffmpeg 5.1 for the 3DS: copy `deps/ffmpeg/pbnet.c` into `libavformat/` of the ff
 
 ```
 make            # build/ani3ds.cia and build/ani3ds.3dsx
-make linux-test # host builds of the scraper tests (build/t, build/th: home page and show details, build/ts: search pages)
+make linux-test # host regression tests and scraper test executables
 ```
 
 ### GitHub Actions
