@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include "app.h"
 #include "download.h"
+#include "download_power.h"
 #include "quality.h"
 #include "gx.h"
 #include "img.h"
@@ -365,7 +366,7 @@ static void downloads_refresh(void)
 
 
 /* settings tab */
-enum { ST_MODE, ST_SUBS, ST_LANG, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_LOG, ST_UI, ST_DLQ, ST_DLPAR, ST_DLECO, ST_N };
+enum { ST_MODE, ST_SUBS, ST_LANG, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_LOG, ST_UI, ST_DLQ, ST_DLPAR, ST_DLECO, ST_DLLID, ST_DLLED, ST_N };
 static int language_index(void)
 {
     for (int i = 0; i < g_nsite_langs; i++)
@@ -846,15 +847,17 @@ static int selected_download(download_entry *entry)
     return -1;
 }
 
-static void queue_reap(void)
+/* Only the final committed item of a successful queue can signal completion. */
+static bool queue_reap(void)
 {
-    if(!g_qthread || !__atomic_load_n(&g_qjob.done,__ATOMIC_ACQUIRE))return;
-    if(threadJoin(g_qthread,1000000000ULL)!=0)return;
+    if(!g_qthread || !__atomic_load_n(&g_qjob.done,__ATOMIC_ACQUIRE))return false;
+    if(threadJoin(g_qthread,1000000000ULL)!=0)return false;
     threadFree(g_qthread);g_qthread=NULL;
     vp_net_abort=0;
     int i=g_qactive, remove=g_qremove;
     g_qactive=-1;g_qremove=0;g_qbytes=g_qspeed=0;g_qpercent=-1;
-    if(i<0||i>=g_nqueue)return;
+    if(i<0||i>=g_nqueue)return false;
+    bool completed = false;
     if(remove){
         if (download_delete(&g_queue[i].entry)) {
             g_queue[i].failed=1;queue_persist();
@@ -862,6 +865,8 @@ static void queue_reap(void)
         } else { queue_erase(i); toast("Download cancelled",0); }
     }else if(!g_qjob.result || download_exists(&g_queue[i].entry)){
         queue_erase(i);downloads_refresh();
+        completed = !g_nqueue && !g_qjob.result &&
+            !__atomic_load_n(&g_qjob.cancel, __ATOMIC_ACQUIRE);
         toast(g_qjob.sub_missing?"Saved (subtitles unavailable)":"Episode downloaded",0);
     }else if(__atomic_load_n(&g_qjob.cancel,__ATOMIC_ACQUIRE)){
         g_queue[i].failed=0;queue_persist();
@@ -872,13 +877,14 @@ static void queue_reap(void)
         queue_persist();
     }
     g_dirty=1;
+    return completed;
 }
 
-static void queue_tick(void)
+static bool queue_tick(bool defer_reap)
 {
     if(g_qthread){
         /* Don't move a download row under a held stylus or a release. */
-        if(!g_modal && !((hidKeysDown()|hidKeysHeld()|hidKeysUp()) & KEY_TOUCH))queue_reap();
+        if (!defer_reap && queue_reap()) return true;
         if(g_qthread){
             u64 t=now_ms();
             if(t-g_qsample_at>=500){
@@ -894,12 +900,13 @@ static void queue_tick(void)
                 g_qpercent=__atomic_load_n(&g_qjob.percent,__ATOMIC_ACQUIRE);
                 if(!g_in_show&&g_tab==TAB_DOWNLOADS)g_dirty=1;
             }
+            return false;
         }
-        return;
+        /* Start the next runnable episode before releasing the sleep hold. */
     }
-    if(g_qpaused||g_modal||now_ms()<g_qhold_until||aptShouldClose()||!g_nqueue)return;
+    if(g_qpaused||g_modal||now_ms()<g_qhold_until||aptShouldClose()||!g_nqueue)return false;
     u32 wifi=0;
-    if(R_FAILED(ACU_GetWifiStatus(&wifi))||!wifi)return;
+    if(R_FAILED(ACU_GetWifiStatus(&wifi))||!wifi)return false;
     for(int i=0;i<g_nqueue;i++){
         if(g_queue[i].failed)continue;
         memset(&g_qjob,0,sizeof g_qjob);
@@ -912,6 +919,7 @@ static void queue_tick(void)
         if(!g_qthread){g_qactive=-1;g_queue[i].failed=1;queue_persist();toast("Cannot start download",1);}
         g_dirty=1;break;
     }
+    return false;
 }
 
 /* Start at most one low priority request per launch, after the Home
@@ -950,6 +958,7 @@ static void update_tick(void)
 static int queue_quiesce(void)
 {
     update_cancel();
+    download_power_reset();
     if(!g_qthread)return 1;
     queue_cancel_worker();
     u64 t=now_ms();
@@ -1127,6 +1136,8 @@ static void set_change(int i, int v)   /* v: option 0 / 1, or -1 / +1 for the si
         if(g_dl_parallel<1)g_dl_parallel=1;
         if(g_dl_parallel>9)g_dl_parallel=9;
         break;
+    case ST_DLLID: g_dl_lid = v == 2 ? !g_dl_lid : !v; break;
+    case ST_DLLED: g_dl_led = v == 2 ? !g_dl_led : !v; break;
     case ST_DLECO: g_dl_eco=v==2?!g_dl_eco:v; break;
     case ST_UI:   /* the classic text interface (SELECT there comes back) */
         if ((v == 1 || v == 2) && queue_quiesce()) { g_ui_text = 1; g_switch = 1; save_config(); }
@@ -1554,7 +1565,7 @@ static void bot_settings(void)
     static const char *const names[ST_N] = {
         "Audio", "Subtitles", "Subtitle language", "Max quality", "Top screen",
         "Subtitle size", "Cover pictures", "Debug logging", "Interface",
-        "Download quality", "Segments at once", "Download power",
+        "Download quality", "Segments at once", "Download power", "Closed-lid downloads", "Completion LED",
     };
     float y = TAB_H + 4 - g_set_sy.v, rh = 23;
     for (int i = 0; i < ST_N; i++, y += rh) {
@@ -1604,6 +1615,8 @@ static void bot_settings(void)
             hit(x+84,y,40,22,H_SET,i<<4|3);
             break;
         }
+        case ST_DLLID: seg2(x,y,62,"On","Off",g_dl_lid,i); break;
+        case ST_DLLED: seg2(x,y,62,"On","Off",g_dl_led,i); break;
         case ST_DLECO: seg2(x,y,62,"Normal","Eco",!g_dl_eco,i); break;
         case ST_UI:
             seg2(x, y, 62, "Graphic", "Classic", 1, i);
@@ -1815,6 +1828,8 @@ static void render(void)
                 else snprintf(note,sizeof note,"Ep %s / %dp / %.1f MB",e->ep,e->height,e->bytes/1000000.0);
             }
             top_empty("Downloads",e->title,note);
+            if (download_power_held())
+                gx_text_c(TOP_W / 2, 164, S_SMALL, RGB(0x5cd4a0), "You can close the lid");
         }else top_empty("Downloads","Offline library","X: pause/resume queue; Y: delete; A: play/retry");
         break;
     default:
@@ -2314,7 +2329,22 @@ int gui_run(void)
     while (aptMainLoop() && !g_quit_gui && !g_switch) {
         hidScanInput();
         u32 kd = hidKeysDown(), kh = hidKeysHeld(), ku = hidKeysUp();
-        queue_tick();
+        bool defer_reap = g_modal || ((kd | kh | ku) & KEY_TOUCH);
+        bool completed = queue_tick(defer_reap);
+        /* If a worker finishes between queue_tick and this check, keep
+         * sleep blocked until the next tick can commit the queue change.
+         * A modal or a held stylus must not keep an idle console awake. */
+        bool active = g_qthread && !g_qpaused &&
+            !__atomic_load_n(&g_qjob.cancel, __ATOMIC_ACQUIRE) &&
+            !(defer_reap && __atomic_load_n(&g_qjob.done, __ATOMIC_ACQUIRE));
+        bool held = download_power_held();
+        if (download_power_tick(active, completed, g_dl_lid, g_dl_led)) {
+            g_t.down = 0;
+            g_dirty = 1;
+            svcSleepThread(100000000LL);
+            continue;
+        }
+        if (held != download_power_held()) g_dirty = 1;
         if (job_poll()) g_dirty = 1;
         if (img_poll()) g_dirty = 1;
         touch(kd, kh, ku);

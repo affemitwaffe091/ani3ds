@@ -39,6 +39,23 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 ## Offline downloads
 
+### Downloading with the lid closed
+
+Start a download and wait for **You can close the lid** on the Downloads tab.
+Keep Ani3DS running in the foreground. With the lid closed the app turns off
+both backlights and stops drawing, while Wi-Fi and the CPU stay awake.
+This uses more battery than sleep. Pressing HOME or quitting suspends or
+stops the app. Playback retains the usual sleep behavior.
+
+When the entire queue finishes successfully the notification LED flashes
+green four times. If the lid stays closed, the system can then sleep.
+A pause, cancellation, disconnected Wi-Fi or failed queue does not trigger
+a success flash. At one battery bar or less without an adapter the app
+allows sleep and skips the alert. **Closed-lid downloads** and
+**Completion LED** can be turned off separately in Settings.
+
+### Queue and playback
+
 - Tap **Download** on the episode page to choose one episode or all remaining episodes (with confirmation). **X** scans subtitle availability and **Y** opens episode details, as before.
 - Browse while downloads run. The **Downloads** tab shows the queue, completed episodes, progress, size and current transfer speed. Press A to play a saved episode or retry a failed entry; Y deletes/cancels with confirmation. X or the Pause/Resume button pauses or resumes the queue.
 - Set download quality independently to 480p (default) or 720p. Select 1–9 simultaneous transfers (default 4) and Normal or Eco power. Older 360p preferences and pending requests move to 480p. Saved video files keep their original resolution. Normal spreads transfers over the application core and the additional New 3DS core; Eco uses the application core.

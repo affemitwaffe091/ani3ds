@@ -66,6 +66,7 @@ int g_nhist;
 char g_mode[8] = "sub";
 int g_subs_on = 1;
 int g_dl_quality=QUALITY_DEFAULT, g_dl_parallel=4, g_dl_eco=0, g_qpaused=0;
+int g_dl_lid=1, g_dl_led=1;
 int g_maxq = QUALITY_DEFAULT;        /* largest stream height to pick when smaller ones exist */
 int g_wide = 1;                 /* 800 px top screen (videos and the graphical interface) */
 int g_subsize = 100;     /* subtitle size in percent (D-pad up/down while playing) */
@@ -379,8 +380,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\ndlq=%d\ndlpar=%d\ndleco=%d\ndlpaused=%d\n",
-            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip,g_dl_quality,g_dl_parallel,g_dl_eco,g_qpaused);
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\ndlq=%d\ndlpar=%d\ndleco=%d\ndlpaused=%d\ndllid=%d\ndlled=%d\n",
+            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip,g_dl_quality,g_dl_parallel,g_dl_eco,g_qpaused,g_dl_lid,g_dl_led);
     fclose(f);
 }
 
@@ -402,6 +403,8 @@ static void load_config(void)
         if (!strncmp(l,"dlq=",4)) g_dl_quality=quality_load(atoi(l+4));
         if (!strncmp(l,"dlpaused=",9)) g_qpaused=atoi(l+9)!=0;
         if (!strncmp(l,"dlpar=",6)) { int p=atoi(l+6); if(p>=1&&p<=9)g_dl_parallel=p; }
+        if (!strncmp(l,"dllid=",6)) g_dl_lid=atoi(l+6)!=0;
+        if (!strncmp(l,"dlled=",6)) g_dl_led=atoi(l+6)!=0;
         if (!strncmp(l,"dleco=",6)) g_dl_eco=atoi(l+6)!=0;
         if (!strncmp(l, "maxq=", 5)) g_maxq = quality_load(atoi(l + 5));
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
