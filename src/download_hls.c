@@ -32,9 +32,6 @@ static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t
     if (p->grouped==1) snprintf(out,cap,"%s/g%03d/%05d.%s",dir,i/DOWNLOAD_GROUP,i,extension(p->kind[i]));
     else snprintf(out,cap,"%s/%05d.%s",dir,i,extension(p->kind[i]));
 }
-#define PACK_MEMORY (2u*1024*1024)
-#define PIPE_CAP 11
-typedef struct { char *buffer; FILE *spill; int id; unsigned size; } write_item;
 typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
     char dir[160]; LightLock lock;
@@ -48,14 +45,6 @@ typedef struct {
     const void *writer_data;
     FILE *writer_spill;
     unsigned writer_size;
-    /* Two spare buffers let completed transfers hand off ownership without
-     * waiting for SD. The semaphore bounds memory even under SD stalls. */
-    int pipelined,buffer_count,free_count,qhead,qcount;
-    char *buffers[PIPE_CAP],*available[PIPE_CAP];
-    write_item pending[PIPE_CAP];
-    LightSemaphore free_buffers,ready_items;
-    LightLock pipe_lock;
-    unsigned wait_ms,write_ms;
 } pool_t;
 static int cancelled(download_job *j) { return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE); }
 static int http_url(const char *s) { return s && (!strncmp(s,"https://",8)||!strncmp(s,"http://",7)); }
@@ -236,116 +225,30 @@ static int socket_tune(void *arg,curl_socket_t fd,curlsocktype purpose)
     }
     return CURL_SOCKOPT_OK;
 }
+#define PACK_MEMORY (2u*1024*1024)
 typedef struct {
     pool_t *p; FILE *f; unsigned bytes;
     unsigned char header[189],*memory;
     char spill[192];
 } sink_t;
-static void buffer_return(pool_t *p,char *b)
-{
-    if(!b)return;
-    LightLock_Lock(&p->pipe_lock);
-    p->available[p->free_count++]=b;
-    LightLock_Unlock(&p->pipe_lock);
-    LightSemaphore_Release(&p->free_buffers,1);
-}
-static char *buffer_take(pool_t *p)
-{
-    u64 t=osGetTime();
-    LightSemaphore_Acquire(&p->free_buffers,1);
-    __atomic_fetch_add(&p->wait_ms,(unsigned)(osGetTime()-t),__ATOMIC_RELAXED);
-    LightLock_Lock(&p->pipe_lock);
-    char *b=p->available[--p->free_count];
-    LightLock_Unlock(&p->pipe_lock);
-    return b;
-}
-static void pipe_free(pool_t *p)
-{
-    for(int i=0;i<p->buffer_count;i++)free(p->buffers[i]);
-    p->buffer_count=p->free_count=0;
-}
-static void pipe_init(pool_t *p,int workers)
-{
-    p->pipelined=0;
-    for(int i=0;i<workers+2;i++){
-        char *b=malloc(PACK_MEMORY);
-        if(!b){pipe_free(p);return;}
-        p->buffers[p->buffer_count++]=b;
-        p->available[p->free_count++]=b;
-    }
-    LightLock_Init(&p->pipe_lock);
-    LightSemaphore_Init(&p->free_buffers,p->free_count,PIPE_CAP);
-    LightSemaphore_Init(&p->ready_items,0,PIPE_CAP+1);
-    p->qhead=p->qcount=0;p->pipelined=1;
-}
-static void pipe_submit(pool_t *p,int idx,sink_t *s,char **buffer)
-{
-    LightLock_Lock(&p->pipe_lock);
-    int slot=(p->qhead+p->qcount)%PIPE_CAP;
-    p->pending[slot]=(write_item){*buffer,s->f,idx,s->bytes};
-    ++p->qcount;
-    *buffer=NULL;s->f=NULL; /* ownership transferred to writer */
-    LightLock_Unlock(&p->pipe_lock);
-    LightSemaphore_Release(&p->ready_items,1);
-}
-static void pipeline_writer(pool_t *p)
-{
-    for(;;){
-        LightSemaphore_Acquire(&p->ready_items,1);
-        LightLock_Lock(&p->pipe_lock);
-        if(!p->qcount){
-            int stop=p->writer_stop;
-            LightLock_Unlock(&p->pipe_lock);
-            if(stop)break;
-            continue;
-        }
-        write_item item=p->pending[p->qhead];
-        p->qhead=(p->qhead+1)%PIPE_CAP;--p->qcount;
-        LightLock_Unlock(&p->pipe_lock);
-        u64 t=osGetTime();
-        int rc=pack_append(&p->pack,item.id,item.buffer,item.spill,item.size);
-        p->write_ms+=(unsigned)(osGetTime()-t);
-        if(item.spill){
-            char path[192];snprintf(path,sizeof path,"%s/%05d.tmp",p->dir,item.id);
-            fclose(item.spill);remove(path);
-        }
-        LightLock_Lock(&p->lock);
-        if(!rc){
-            p->sizes[item.id]=item.size;
-            ++p->done;
-            __atomic_store_n(&p->job->percent,p->done*100/p->plan->n,__ATOMIC_RELEASE);
-        }else{
-            __atomic_fetch_sub(&p->job->bytes_live,item.size,__ATOMIC_RELAXED);
-            if(!__atomic_load_n(&p->failed,__ATOMIC_ACQUIRE))snprintf(p->error,sizeof p->error,"Packed SD write failed");
-            __atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);
-        }
-        LightLock_Unlock(&p->lock);
-        buffer_return(p,item.buffer);
-    }
-}
 static void packed_writer(void *arg)
 {
     pool_t *p=arg;
-    if(p->pipelined){pipeline_writer(p);return;}
     for(;;){
         LightEvent_Wait(&p->writer_ready);
         if(p->writer_stop)break;
-        u64 t=osGetTime();
         p->writer_result=pack_append(&p->pack,p->writer_id,p->writer_data,p->writer_spill,p->writer_size);
-        p->write_ms+=(unsigned)(osGetTime()-t);
         LightEvent_Signal(&p->writer_done);
     }
 }
 static int submit_pack(pool_t *p,int idx,sink_t *s)
 {
-    u64 t=osGetTime();
     LightLock_Lock(&p->submit_lock);
     p->writer_id=idx;p->writer_data=s->memory;p->writer_spill=s->f;p->writer_size=s->bytes;
     LightEvent_Signal(&p->writer_ready);
     LightEvent_Wait(&p->writer_done);
     int rc=p->writer_result;
     LightLock_Unlock(&p->submit_lock);
-    __atomic_fetch_add(&p->wait_ms,(unsigned)(osGetTime()-t),__ATOMIC_RELAXED);
     return rc;
 }
 static int stopped(pool_t *p){return cancelled(p->job)||__atomic_load_n(&p->failed,__ATOMIC_ACQUIRE);}
@@ -374,9 +277,8 @@ static size_t sink(char *data,size_t sz,size_t count,void *arg)
 }
 static int xfer(void *arg,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d)
 {(void)a;(void)b;(void)c;(void)d;return stopped(arg);}
-static int fetch(pool_t *p,CURL *curl,int idx,char **owned)
+static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
 {
-    char *buffer=*owned;
     char path[192],part[208];
     resource_path(p->plan,p->dir,idx,path,sizeof path);
     /* A short 8.3 temporary name avoids a long-name directory entry. */
@@ -419,7 +321,6 @@ static int fetch(pool_t *p,CURL *curl,int idx,char **owned)
         if(good&&f&&(fstat(fileno(f),&st)||st.st_size!=s.bytes))good=0;
         if(packed){
             int attempted=good&&!invalid&&!stopped(p);
-            if(attempted&&p->pipelined){pipe_submit(p,idx,&s,owned);return 0;}
             int committed=attempted&&!submit_pack(p,idx,&s);
             if(f){fclose(f);remove(s.spill);}
             if(committed){p->sizes[idx]=s.bytes;return 0;}
@@ -443,28 +344,24 @@ static void fetch_worker(void *arg)
     pool_t *p=arg;
     CURL *c=curl_easy_init();
     if(!c){__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);return;}
-    char *buffer=p->pipelined?NULL:malloc(p->plan->grouped==2?PACK_MEMORY:128*1024);
+    char *buffer=malloc(p->plan->grouped==2?PACK_MEMORY:128*1024);
     while(!stopped(p)){
         LightLock_Lock(&p->lock);
         int i=p->next++;
         LightLock_Unlock(&p->lock);
         if(i>=p->plan->n)break;
         if(p->sizes[i])continue;
-        if(p->pipelined&&!buffer)buffer=buffer_take(p);
-        if(stopped(p))break;
-        int r=fetch(p,c,i,&buffer);
+        int r=fetch(p,c,i,buffer);
         if(r){
             if(r!=-2){LightLock_Lock(&p->lock);if(r==UNSUPPORTED)p->unsupported=1;snprintf(p->error,sizeof p->error,"Segment %d failed",i+1);__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);LightLock_Unlock(&p->lock);}
             break;
         }
-        if(p->pipelined)continue;
         LightLock_Lock(&p->lock);
         ++p->done;
         __atomic_store_n(&p->job->percent,p->done*100/p->plan->n,__ATOMIC_RELEASE);
         LightLock_Unlock(&p->lock);
     }
-    if(p->pipelined)buffer_return(p,buffer);else free(buffer);
-    curl_easy_cleanup(c);
+    free(buffer);curl_easy_cleanup(c);
 }
 
 static char *load_playlist(const char *url,const source_t *s,char *final,size_t cap)
@@ -758,7 +655,6 @@ int download_hls(download_job *j,const source_t *source)
     int n=j->parallel<1?1:j->parallel>9?9:j->parallel;
     if(n>plan.n-p.done)n=plan.n-p.done;
     if(plan.grouped==2){
-        if(n>0)pipe_init(&p,n);
         LightLock_Init(&p.submit_lock);
         LightEvent_Init(&p.writer_ready,RESET_ONESHOT);
         LightEvent_Init(&p.writer_done,RESET_ONESHOT);
@@ -777,13 +673,8 @@ int download_hls(download_job *j,const source_t *source)
     if(!count&&p.done<plan.n)fetch_worker(&p);
     for(int i=0;i<count;i++){threadJoin(th[i],U64_MAX);threadFree(th[i]);}
     if(p.writer){
-        if(p.pipelined){
-            LightLock_Lock(&p.pipe_lock);p.writer_stop=1;LightLock_Unlock(&p.pipe_lock);
-            LightSemaphore_Release(&p.ready_items,1);
-        }else{p.writer_stop=1;LightEvent_Signal(&p.writer_ready);}
+        p.writer_stop=1;LightEvent_Signal(&p.writer_ready);
         threadJoin(p.writer,U64_MAX);threadFree(p.writer);p.writer=NULL;
-        app_log("download: %s writer %u ms, aggregate worker wait %u ms",p.pipelined?"pipelined":"synchronous",p.write_ms,p.wait_ms);
-        pipe_free(&p);
         int bad=p.pack.bad;
         for(int i=0;i<2;i++)if(p.pack.media[i]){
             if(fclose(p.pack.media[i]))bad=1;
@@ -819,7 +710,6 @@ unavailable:
     ret=-1;
     snprintf(j->error,sizeof j->error,"Playlist unavailable. Retry to resume");
 out:
-    pipe_free(&p);
     pack_close(&p.pack);
     free(p.sizes);
     /* Once the metadata has been published, a simultaneous pause must
