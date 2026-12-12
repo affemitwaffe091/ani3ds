@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include "download_power.h"
 static bool sleep_ok = true, plugged, lit = true;
-static int changes, flashes, shell_error, led_error;
+static int changes, flashes, stops, shell_error, led_error;
 static u64 now = 10000;
 static u8 open = 1, level = 4;
 void app_log(const char *fmt, ...) { (void)fmt; }
@@ -22,12 +22,14 @@ void mcuHwcExit(void) {}
 u8 mcuTicksFromMs(unsigned ms) { assert(ms==100); return 50; }
 Result MCUHWC_SetInfoLedPattern(const MCU_InfoLedPattern *p)
 {
-    assert(p->animation.numLastFrameRepeats==255);
+    assert((p->animation.ticksPerFrame+1)*32 == 512*5);
+    bool green=p->greenPattern[0]!=0;
+    assert(p->animation.numLastFrameRepeats == (green && !open ? 0 : 255));
     for(int i=0;i<32;i++) {
         assert(!p->redPattern[i] && !p->bluePattern[i]);
-        assert(p->greenPattern[i]==(i%8<4 ? 255 : 0));
+        assert(p->greenPattern[i]==(green && i<2 ? 255 : 0));
     }
-    flashes++;
+    if(green) flashes++; else stops++;
     return 0;
 }
 int main(void)
@@ -39,13 +41,11 @@ int main(void)
     assert(download_power_tick(1,0,1,1) && !lit && changes==1);
     now+=1000;
     assert(download_power_tick(1,0,1,1) && !sleep_ok && !flashes);
-    assert(download_power_tick(0,1,1,1) && flashes==1 && !sleep_ok);
-    now+=3000;
-    assert(download_power_tick(0,0,1,1) && !sleep_ok);
-    now+=400;
-    assert(download_power_tick(0,0,1,1) && sleep_ok && changes==2);
+    assert(download_power_tick(0,1,1,1) && flashes==1 && sleep_ok);
+    now+=23000;
+    assert(download_power_tick(0,0,1,1) && sleep_ok && changes==2 && !stops && flashes==1);
     open=1; now+=100;
-    assert(!download_power_tick(0,0,1,1) && lit && flashes==1);
+    assert(!download_power_tick(0,0,1,1) && lit && flashes==1 && stops==1);
     download_power_tick(1,0,1,1);
     download_power_tick(0,0,1,1);
     assert(sleep_ok && flashes==1);
@@ -69,5 +69,9 @@ int main(void)
     download_power_tick(1,0,1,1);
     download_power_reset();
     assert(sleep_ok && lit && !download_power_held());
+    open=1; led_error=0;
+    assert(!download_power_tick(0,1,1,1) && flashes==2 && stops==1);
+    download_power_reset();
+    assert(stops==1);
     puts("Download sleep, backlights, low power, LED pattern and cleanup passed");
 }

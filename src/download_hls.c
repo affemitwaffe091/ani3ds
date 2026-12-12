@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <mbedtls/sha256.h>
 #include "download.h"
@@ -23,10 +24,11 @@
 
 extern void pb_curl_prepare(void *);
 enum { MEDIA_TS, MEDIA_INIT, MEDIA_M4S, MEDIA_AAC };
-typedef struct { char **urls; unsigned char *kind; int n, cap; char *local; size_t len, alloc; } plan_t;
+typedef struct { char **urls; unsigned char *kind; int n, cap, grouped; char *local; size_t len, alloc; } plan_t;
 static const char *extension(int k){return k==MEDIA_INIT?"mp4":k==MEDIA_M4S?"m4s":k==MEDIA_AAC?"aac":"ts";}
 static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t cap){
-    snprintf(out,cap,"%s/%05d.%s",dir,i,extension(p->kind[i]));
+    if (p->grouped) snprintf(out,cap,"%s/g%03d/%05d.%s",dir,i/DOWNLOAD_GROUP,i,extension(p->kind[i]));
+    else snprintf(out,cap,"%s/%05d.%s",dir,i,extension(p->kind[i]));
 }
 typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
@@ -138,11 +140,10 @@ static int write_atomic(const char *path,const char *text)
     if(ok){remove(path);if(!rename(temp,path))return 0;}
     remove(temp);return -1;
 }
-static unsigned segment_size(const char *path,int kind)
+static unsigned check_segment(FILE *f,int kind)
 {
     struct stat st;
-    if(stat(path,&st)||!S_ISREG(st.st_mode)||st.st_size<8||st.st_size>FILE_CAP)return 0;
-    FILE *f=fopen(path,"rb");if(!f)return 0;
+    if(fstat(fileno(f),&st)||st.st_size<8||st.st_size>FILE_CAP)return 0;
     unsigned char b[8];int ok=fread(b,1,8,f)==8;
     if(ok&&kind==MEDIA_TS){
         int second=-1;
@@ -156,7 +157,15 @@ static unsigned segment_size(const char *path,int kind)
             (!memcmp(b+4,"styp",4)||!memcmp(b+4,"moof",4)||!memcmp(b+4,"sidx",4)||!memcmp(b+4,"emsg",4));
         ok=box && (size==1 || (size>=8&&size<=(uint64_t)st.st_size));
     }
-    fclose(f);return ok?(unsigned)st.st_size:0;
+    return ok?(unsigned)st.st_size:0;
+}
+static unsigned segment_size(const char *path,int kind)
+{
+    FILE *f=fopen(path,"rb");
+    if (!f) return 0;
+    unsigned size=check_segment(f,kind);
+    fclose(f);
+    return size;
 }
 static int socket_tune(void *arg,curl_socket_t fd,curlsocktype purpose)
 {
@@ -187,10 +196,11 @@ static int fetch(pool_t *p,CURL *curl,int idx)
 {
     char path[192],part[208];
     resource_path(p->plan,p->dir,idx,path,sizeof path);
-    snprintf(part,sizeof part,"%s.part",path);
+    /* A short 8.3 temporary name avoids a long-name directory entry. */
+    snprintf(part,sizeof part,"%s",path);
+    strcpy(strrchr(part,'.'),".tmp");
     for(int tr=0;tr<3&&!stopped(p);tr++){
-        remove(part);
-        FILE *f=fopen(part,"wb");if(!f)return -1;
+        FILE *f=fopen(part,"w+b");if(!f)return -1;
         char *buffer=malloc(128*1024);
         if(buffer)setvbuf(f,buffer,_IOFBF,128*1024);
         sink_t s={p,f,0};
@@ -218,11 +228,15 @@ static int fetch(pool_t *p,CURL *curl,int idx)
         curl_off_t expected=-1;curl_easy_getinfo(curl,CURLINFO_CONTENT_LENGTH_DOWNLOAD_T,&expected);
         curl_easy_reset(curl);curl_slist_free_all(headers);
         int ok=fflush(f)==0&&!ferror(f);
-        if(fclose(f))ok=0;
-        free(buffer);
         int good=rc==CURLE_OK&&status==200&&ok&&!stopped(p)&&s.bytes&&(expected<0||expected==s.bytes);
-        int invalid=good&&segment_size(part,p->plan->kind[idx])!=s.bytes;
-        if(good&&!invalid&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
+        int invalid=0;
+        if (good) {
+            if (fseek(f,0,SEEK_SET)) good=0;
+            else invalid=check_segment(f,p->plan->kind[idx])!=s.bytes;
+        }
+        if(fclose(f))good=0;
+        free(buffer);
+        if(good&&!invalid&&!stopped(p)&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
         __atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);
         remove(part);
         if(stopped(p))return -2;
@@ -360,13 +374,15 @@ static int verify_resource(pool_t *p,int i)
 static int verify_cached_track(pool_t *p,int begin,int end,int *checked)
 {
     int first=-1,last=-1;
-    for(int i=begin;i<end;i++){
+    for(int i=begin;i<end && !stopped(p);i++){
         char path[192];resource_path(p->plan,p->dir,i,path,sizeof path);
-        if(segment_size(path,p->plan->kind[i])){
-            if(first<0)first=i;
-            last=i;
-        }
+        if(segment_size(path,p->plan->kind[i])) {first=last=i;break;}
     }
+    for(int i=end-1;first>=0 && i>first && !stopped(p);i--){
+        char path[192];resource_path(p->plan,p->dir,i,path,sizeof path);
+        if(segment_size(path,p->plan->kind[i])) {last=i;break;}
+    }
+    if (stopped(p)) return -1;
     if(first<0)return 1;
     int r=verify_resource(p,first);(*checked)++;
     if(r!=1||last==first)return r;
@@ -445,6 +461,16 @@ int download_hls(download_job *j,const source_t *source)
     hrc|=mbedtls_sha256_finish_ret(&ctx,hash);mbedtls_sha256_free(&ctx);
     if(hrc)goto out;
     for(int i=0;i<32;i++)snprintf(raw+i*2,3,"%02x",hash[i]);
+    /* Preserve an older flat partial download and its playlist identity.
+     * Newly created episodes use small directories to bound FAT lookups. */
+    char marker[192];
+    struct stat st_layout;
+    snprintf(marker,sizeof marker,"%s/manifest",p.dir);
+    plan.grouped=stat(marker,&st_layout)!=0;
+    if (!plan.grouped) {
+        snprintf(marker,sizeof marker,"%s/g000",p.dir);
+        plan.grouped=!stat(marker,&st_layout) && S_ISDIR(st_layout.st_mode);
+    }
     if(parse_plan(&plan,vu,video,p.dir,0))goto out;
     int video_end=plan.n;
     vloc=plan.local;plan.local=NULL;plan.len=plan.alloc=0;
@@ -484,6 +510,15 @@ int download_hls(download_job *j,const source_t *source)
             snprintf(j->error,sizeof j->error,"Cannot reset HLS manifest");goto out;
         }
     }
+    if (plan.grouped) {
+        for (int i=0;i<plan.n;i+=DOWNLOAD_GROUP) {
+            if (cancelled(j)) goto out;
+            snprintf(marker,sizeof marker,"%s/g%03d",p.dir,i/DOWNLOAD_GROUP);
+            if (mkdir(marker,0777) && (stat(marker,&st_layout) || !S_ISDIR(st_layout.st_mode))) {
+                snprintf(j->error,sizeof j->error,"Cannot create segment directory");goto out;
+            }
+        }
+    }
     snprintf(manifest_text,sizeof manifest_text,"%s\n%s",digest,raw);
     if(reset||strcmp(raw,oldraw)){
         if(write_atomic(manifest,manifest_text)){snprintf(j->error,sizeof j->error,"Cannot save manifest");goto out;}
@@ -512,6 +547,7 @@ int download_hls(download_job *j,const source_t *source)
     app_log("download: cached %d/%d segments (%u bytes)",p.done,plan.n,total);
     int n=j->parallel<1?1:j->parallel>9?9:j->parallel;
     if(n>plan.n-p.done)n=plan.n-p.done;
+    u64 transfer_start=osGetTime();
     Thread th[9];int count=0;bool new3ds=false;
     APT_CheckNew3DS(&new3ds);
     for(int i=0;i<n;i++){
@@ -522,6 +558,8 @@ int download_hls(download_job *j,const source_t *source)
     }
     if(!count&&p.done<plan.n)fetch_worker(&p);
     for(int i=0;i<count;i++){threadJoin(th[i],U64_MAX);threadFree(th[i]);}
+    app_log("download: %d resources, %u new bytes in %lums", p.done,
+        __atomic_load_n(&j->bytes_live,__ATOMIC_ACQUIRE)-total,(unsigned long)(osGetTime()-transfer_start));
     if(p.unsupported&&!cancelled(j)){ret=UNSUPPORTED;goto out;}
     if(!cancelled(j)&&!p.failed&&p.done==plan.n){
         int height=0;
@@ -530,7 +568,7 @@ int download_hls(download_job *j,const source_t *source)
             if(vp_probe_local_video(path,j->maxq,&height)){
                 ret=UNSUPPORTED;goto out;
             }
-            j->entry.height=height;j->entry.segments=plan.n;
+            j->entry.height=height;j->entry.segments=plan.n;j->entry.grouped=plan.grouped;
             j->entry.bytes=__atomic_load_n(&j->bytes_live,__ATOMIC_ACQUIRE);
             if(!download_publish(&j->entry))ret=0;
         }

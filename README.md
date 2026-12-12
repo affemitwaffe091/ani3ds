@@ -47,8 +47,10 @@ both backlights and stops drawing, while Wi-Fi and the CPU stay awake.
 This uses more battery than sleep. Pressing HOME or quitting suspends or
 stops the app. Playback retains the usual sleep behavior.
 
-When the entire queue finishes successfully the notification LED flashes
-green four times. If the lid stays closed, the system can then sleep.
+When the entire queue finishes successfully the notification LED gives one
+green pulse with the lid open, or repeats approximately every five seconds
+with the lid closed until you reopen it. The MCU handles the pattern while
+the system returns to normal sleep; the app does not keep the CPU awake.
 A pause, cancellation, disconnected Wi-Fi or failed queue does not trigger
 a success flash. At one battery bar or less without an adapter the app
 allows sleep and skips the alert. **Closed-lid downloads** and
@@ -63,7 +65,7 @@ allows sleep and skips the alert. **Closed-lid downloads** and
 - Finite unencrypted HLS with muxed or separate audio/video is stored locally (MPEG-TS, supported AAC and whole fMP4 resources). Other formats, including unsupported playlist tags, use the existing lossless MP4 remux fallback. That fallback restarts an unfinished episode instead of resuming individual segments.
 - Green dots identify downloaded episodes; orange dots identify queued episodes. New downloads save available subtitles and AniSkip timestamps. Offline playback reads both from the SD card. Older files without timestamps still play.
 - Saved episodes are grouped by title and language, then sorted by episode number. The top screen shows the last saved position for an unfinished episode. Press **X** during offline playback or tap **Next** to play the next consecutive numbered episode in the same language and audio mode. If it is missing, the current video continues.
-- The library checks individual segments when you start playback. If an episode is incomplete, remove that entry and download it again. A temporary playlist request failure preserves completed segments for retry.
+- New HLS downloads group resources in folders of 32 to avoid slow FAT directory lookups. Older flat downloads remain readable and resumable. The library checks individual segments when you start playback. If an episode is incomplete, remove that entry and download it again. A temporary playlist request failure preserves completed segments for retry.
 - Saved files and the queue live in `sdmc:/3ds/ani3ds/downloads/`. Legacy saved MP4 episodes remain supported. The library/queue limit is 256 entries and the per-episode safety limit is about 2 GiB.
 
 The download manager retains 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and a 4 MiB socket-service pool (2 MiB fallback). The existing MP4 fallback retains its tested HLS prefetch policy. Download-specific socket settings do not change the streaming player.

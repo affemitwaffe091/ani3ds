@@ -68,7 +68,7 @@ typedef struct { uint32_t size; char ext[4]; } segment_info;
 #include <3ds.h>
 /* An SD stat for every segment re-scans the FAT directory hundreds of
  * times. A directory batch already contains the file names and sizes. */
-static segment_info *segment_index(const char *dir, int count)
+static segment_info *segment_index(const char *dir, int first, int count)
 {
     if (strncmp(dir,"sdmc:/",6)) return NULL;
     segment_info *map=calloc(count,sizeof *map);
@@ -92,6 +92,7 @@ static segment_info *segment_index(const char *dir, int count)
                     if (r->name[k]<'0' || r->name[k]>'9') {id=-1;break;}
                     id=id*10+r->name[k]-'0';
                 }
+                id -= first;
                 if (id<0 || id>=count) continue;
                 char ext[4]={0};
                 int k=0;
@@ -123,7 +124,7 @@ static int read_entry(const char *key, download_entry *e, int verify)
     download_path(e, "meta", path, sizeof path);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
-    int ok = read_line(f, ver, sizeof ver) && (!strcmp(ver, "ANI3DS-DL1") || !strcmp(ver,"ANI3DS-DL2") || !strcmp(ver,"ANI3DS-DL3")) &&
+    int ok = read_line(f, ver, sizeof ver) && (!strcmp(ver, "ANI3DS-DL1") || !strcmp(ver,"ANI3DS-DL2") || !strcmp(ver,"ANI3DS-DL3") || !strcmp(ver,"ANI3DS-DL4")) &&
         read_line(f,e->id,sizeof e->id) && read_line(f,e->al,sizeof e->al) &&
         read_line(f,e->title,sizeof e->title) && read_line(f,e->ep,sizeof e->ep) &&
         read_line(f,e->mode,sizeof e->mode) && read_line(f,e->lang,sizeof e->lang) &&
@@ -138,6 +139,7 @@ static int read_entry(const char *key, download_entry *e, int verify)
             int seg=0;
             ok=sscanf(line,"%d %llu %d",&e->height,&bytes,&seg)==3 && seg>0 && seg<=10000;
             e->segments=seg;
+            e->grouped=!strcmp(ver,"ANI3DS-DL4");
         }
     }
     fclose(f);
@@ -153,16 +155,23 @@ static int read_entry(const char *key, download_entry *e, int verify)
         }
         uint64_t total=0;
         FILE *files=NULL;
-        if(!strcmp(ver,"ANI3DS-DL3")){
+        if(e->grouped || !strcmp(ver,"ANI3DS-DL3")){
             snprintf(path,sizeof path,"%s/files.txt",dir);
             files=fopen(path,"r");if(!files)return 0;
         }
         segment_info *index=NULL;
-#ifdef __3DS__
-        index=segment_index(dir,e->segments);
-#endif
-        int valid=1;
+        char folder[176];
+        int valid=1, group = e->grouped ? DOWNLOAD_GROUP : e->segments;
         for(int i=0;i<e->segments;i++){
+            if (i % group == 0) {
+                if (e->grouped) snprintf(folder,sizeof folder,"%s/g%03d",dir,i/group);
+                else snprintf(folder,sizeof folder,"%s",dir);
+#ifdef __3DS__
+                free(index);
+                int left=e->segments-i;
+                index=segment_index(folder,i,left<group ? left : group);
+#endif
+            }
             unsigned long long bytes=0;
             char name[24],line[64],prefix[16];
             snprintf(prefix,sizeof prefix,"%05d.",i);
@@ -175,10 +184,10 @@ static int read_entry(const char *key, download_entry *e, int verify)
             }else snprintf(name,sizeof name,"%05d.ts",i);
             uint64_t size;
             if(index) {
-                if(strcmp(index[i].ext,name+6)){valid=0;break;}
-                size=index[i].size;
+                if(strcmp(index[i % group].ext,name+6)){valid=0;break;}
+                size=index[i % group].size;
             } else {
-                snprintf(path,sizeof path,"%s/%s",dir,name);
+                snprintf(path,sizeof path,"%s/%s",folder,name);
                 if(stat(path,&st)||st.st_size<=0||!S_ISREG(st.st_mode)){valid=0;break;}
                 size=(uint64_t)st.st_size;
             }
@@ -247,19 +256,28 @@ int download_list(download_entry *out, int max)
     return n;
 }
 
-void download_remove_cache(const download_entry *e)
+static void remove_resources(const char *dir, int root)
 {
-    if (!valid_key(e->key)) return;
-    char dir[160], path[512];
-    download_path(e,"segments",dir,sizeof dir);
+    char path[512];
     DIR *d=opendir(dir);
     if (!d) return;
     struct dirent *de;
     while ((de=readdir(d))) {
         const char *n=de->d_name;
         size_t len=strlen(n);
+        if (root && len == 4 && *n == 'g' && strspn(n+1,"0123456789") == 3 &&
+            atoi(n+1) <= 9999 / DOWNLOAD_GROUP) {
+            snprintf(path,sizeof path,"%s/%s",dir,n);
+            struct stat st;
+#ifdef __3DS__
+            if (!stat(path,&st) && S_ISDIR(st.st_mode)) remove_resources(path,0);
+#else
+            if (!lstat(path,&st) && S_ISDIR(st.st_mode)) remove_resources(path,0);
+#endif
+            continue;
+        }
         int resource=len>=8 && strspn(n,"0123456789")==5 &&
-            (!strcmp(n+5,".ts")||!strcmp(n+5,".ts.part")||
+            (!strcmp(n+5,".tmp")||!strcmp(n+5,".ts")||!strcmp(n+5,".ts.part")||
              !strcmp(n+5,".mp4")||!strcmp(n+5,".mp4.part")||
              !strcmp(n+5,".m4s")||!strcmp(n+5,".m4s.part")||
              !strcmp(n+5,".aac")||!strcmp(n+5,".aac.part"));
@@ -274,6 +292,14 @@ void download_remove_cache(const download_entry *e)
     }
     closedir(d); rmdir(dir);
 }
+void download_remove_cache(const download_entry *e)
+{
+    if (!valid_key(e->key)) return;
+    char dir[160];
+    download_path(e,"segments",dir,sizeof dir);
+    remove_resources(dir,1);
+}
+
 int download_hls_path(const download_entry *e,char *out,size_t cap)
 {
     return snprintf(out,cap,"%s/%s.segments/index.m3u8",DOWNLOAD_DIR,e->key)<(int)cap ? 0 : -1;
@@ -346,7 +372,7 @@ int download_publish(const download_entry *e)
     clean_line(safe.title); clean_line(safe.id); clean_line(safe.al);
     clean_line(safe.ep); clean_line(safe.lang);
     int ok = fprintf(f,"%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d %llu %d\n",
-                     safe.segments?"ANI3DS-DL3":"ANI3DS-DL1",
+                     safe.segments?(safe.grouped?"ANI3DS-DL4":"ANI3DS-DL3"):"ANI3DS-DL1",
                      safe.id,safe.al,safe.title,safe.ep,safe.mode,safe.lang,
                      safe.height,(unsigned long long)safe.bytes,safe.segments) > 0;
     if (fflush(f) || ferror(f)) ok = 0;

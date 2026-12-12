@@ -7,10 +7,12 @@
 #define DOWNLOAD_DIR "sdmc:/3ds/ani3ds/downloads"
 #endif
 #define DOWNLOAD_MAX 256
+/* Fixed on-disk layout for DL4. Older saved and partial episodes stay flat. */
+#define DOWNLOAD_GROUP 32
 typedef struct {
     char key[17], id[96], al[16], title[200], ep[16], mode[8], lang[32];
     int height;
-    int segments;
+    int segments, grouped;
     uint64_t bytes;
 } download_entry;
 typedef struct {

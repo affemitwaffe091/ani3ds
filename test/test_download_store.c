@@ -1,4 +1,5 @@
 #include "download.h"
+#include "download_rate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -6,6 +7,18 @@
 #include <unistd.h>
 int main(void)
 {
+    download_rate r={0};
+    assert(download_rate_sample(&r,1000,60000000)==0);
+    assert(download_rate_sample(&r,1500,60500000)==1000000);
+    assert(download_rate_sample(&r,2000,60500000)==500000);
+    assert(download_rate_sample(&r,2500,61500000)==1000000);
+    assert(download_rate_sample(&r,3000,62000000)==1000000);
+    for (int i=1;i<=4;i++) {
+        unsigned speed=download_rate_sample(&r,3000+500*i,62000000);
+        if (i==4) assert(speed==0);
+    }
+    assert(download_rate_sample(&r,5500,61000000)==0);
+    assert(download_rate_sample(&r,6000,61500000)==1000000);
     anime_t a={0};
     strcpy(a.id,"test-provider"); strcpy(a.al,"12345"); strcpy(a.title,"Test title");
     download_entry x,y,list[3];
@@ -98,6 +111,35 @@ int main(void)
     assert(!download_publish(&x));assert(download_exists(&x));
     assert(download_list(list,3)==1&&list[0].segments==1);
     snprintf(path,sizeof path,"%s/00000.ts",dir);remove(path);
+    assert(!download_exists(&x));
+    assert(!download_delete(&x));
+    /* DL4 crosses the group boundary. A misplaced or truncated file must fail. */
+    assert(!mkdir(dir,0700));
+    snprintf(path,sizeof path,"%s/index.m3u8",dir);
+    f=fopen(path,"wb"); assert(f); fputs("#EXTM3U",f); fclose(f);
+    snprintf(path,sizeof path,"%s/files.txt",dir);
+    FILE *sizes=fopen(path,"wb"); assert(sizes);
+    x.grouped=1;
+    x.segments=DOWNLOAD_GROUP+2;
+    x.bytes=x.segments*3;
+    for(int i=0;i<x.segments;i++){
+        if(!(i%DOWNLOAD_GROUP)){
+            snprintf(path,sizeof path,"%s/g%03d",dir,i/DOWNLOAD_GROUP);
+            assert(!mkdir(path,0700));
+        }
+        snprintf(path,sizeof path,"%s/g%03d/%05d.ts",dir,i/DOWNLOAD_GROUP,i);
+        f=fopen(path,"wb"); assert(f); fputs("abc",f); fclose(f);
+        fprintf(sizes,"%05d.ts 3\n",i);
+    }
+    fclose(sizes);
+    assert(!download_publish(&x) && download_exists(&x));
+    assert(download_list(list,3)==1 && list[0].grouped);
+    f=fopen(path,"wb"); assert(f); fputs("ab",f); fclose(f);
+    assert(!download_exists(&x));
+    assert(!remove(path));
+    assert(!download_exists(&x));
+    snprintf(path,sizeof path,"%s/g001/00033.tmp",dir);
+    f=fopen(path,"wb"); assert(f); fputs("abc",f); fclose(f);
     assert(!download_exists(&x));
     assert(!download_delete(&x));
     assert(!rmdir(DOWNLOAD_DIR));

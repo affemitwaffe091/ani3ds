@@ -18,6 +18,7 @@
 #include "app.h"
 #include "download.h"
 #include "download_power.h"
+#include "download_rate.h"
 #include "quality.h"
 #include "gx.h"
 #include "img.h"
@@ -327,7 +328,8 @@ static int g_qactive=-1;
 static Thread g_qthread;
 static download_job g_qjob;
 static u64 g_qsample_at, g_qhold_until;
-static unsigned g_qsample_bytes, g_qbytes, g_qspeed;
+static download_rate g_rate;
+static unsigned g_qbytes, g_qspeed;
 static int g_qpercent=-1;
 static int queue_count(void) { return g_nqueue+g_ndownloads; }
 static int queue_find(const download_entry *e)
@@ -895,8 +897,9 @@ static bool queue_tick(bool defer_reap)
                     download_path(&g_qjob.entry,"mp4.part",path,sizeof path);
                     if(!stat(path,&st)&&st.st_size>0)bytes=(unsigned)st.st_size;
                 }
-                g_qspeed=g_qsample_bytes&&bytes>=g_qsample_bytes?(unsigned)((uint64_t)(bytes-g_qsample_bytes)*1000/(t-g_qsample_at)):0;
-                g_qsample_bytes=bytes;g_qbytes=bytes;g_qsample_at=t;
+                if (!bytes) { g_rate=(download_rate){0}; g_qspeed=0; }
+                else g_qspeed=download_rate_sample(&g_rate,t,bytes);
+                g_qbytes=bytes;g_qsample_at=t;
                 g_qpercent=__atomic_load_n(&g_qjob.percent,__ATOMIC_ACQUIRE);
                 if(!g_in_show&&g_tab==TAB_DOWNLOADS)g_dirty=1;
             }
@@ -913,7 +916,7 @@ static bool queue_tick(bool defer_reap)
         g_qjob.entry=g_queue[i].entry;
         g_qjob.maxq=g_queue[i].maxq;
         g_qjob.parallel=g_dl_parallel;g_qjob.eco=g_dl_eco;g_qjob.percent=-1;
-        g_qsample_at=now_ms();g_qsample_bytes=g_qbytes=g_qspeed=0;g_qpercent=-1;
+        g_qsample_at=now_ms();g_rate=(download_rate){0};g_qbytes=g_qspeed=0;g_qpercent=-1;
         g_qactive=i;
         g_qthread=threadCreate(download_run,&g_qjob,128*1024,0x33,-2,false);
         if(!g_qthread){g_qactive=-1;g_queue[i].failed=1;queue_persist();toast("Cannot start download",1);}
