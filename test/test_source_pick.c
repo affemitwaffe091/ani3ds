@@ -97,13 +97,14 @@ int main(void)
     strcpy(low[0].url, "https://example.test/hdonly");
     strcpy(low[1].url, "https://example.test/sd");
     strcpy(low[2].url, "https://example.test/small");
-    assert(ani_pick(low, 3, 360, err, sizeof err) == 2 && low[2].height == 360);
-    low[2].height = -3;
     before = requests;
-    assert(ani_pick(low, 3, 360, err, sizeof err) == 1 && low[1].height == 480);
-    assert(low[1].master && requests == before);
+    assert(ani_pick(low, 3, 480, err, sizeof err) == 1 && low[1].height == 480);
+    assert(low[1].master && requests == before + 2 && !low[2].height);
     low[1].height = -3;
-    assert(ani_pick(low, 3, 360, err, sizeof err) == -1);
+    /* A lower stream still plays if it's the only compatible option. */
+    assert(ani_pick(low, 3, 480, err, sizeof err) == 2 && low[2].height == 360);
+    low[2].height = -3;
+    assert(ani_pick(low, 3, 480, err, sizeof err) == -1);
     ani_sources_free(low, 3);
     curl_global_cleanup();
     puts("source fallback, mirror reuse and subtitle selection: PASS");

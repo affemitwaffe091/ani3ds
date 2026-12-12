@@ -813,7 +813,7 @@ static void set_change(int i, int v)   /* v: option 0 / 1, or -1 / +1 for the si
         snprintf(g_sub_lang, sizeof g_sub_lang, "%s", g_site_langs[next].lang);
         break;
     }
-    case ST_MAXQ: g_maxq = v >= 360 ? v : quality_step(g_maxq, v); break;
+    case ST_MAXQ: g_maxq = v == 2 ? quality_toggle(g_maxq) : v ? 720 : 480; break;
     case ST_WIDE: g_wide = v == 2 ? !g_wide : v; gx_set_wide(g_wide); break;
     case ST_SUBSIZE:
         overlay_set_size(v == 2 ? 100 : g_subsize + v * 25);
@@ -1225,18 +1225,7 @@ static void bot_settings(void)
             hit(x + 40, y, 44, 22, H_SET, i << 4 | 4);
             hit(x + 84, y, 40, 22, H_SET, i << 4 | 3);
             break;
-        case ST_MAXQ: {
-            const char *labels[] = {"360p", "480p", "720p"};
-            gx_rrect(x - 8, y, 132, 22, 11, RGB(C_PANEL2));
-            for (int q = 0; q < 3; q++) {
-                float left = x - 8 + q * 44;
-                int active = g_maxq == (q == 0 ? 360 : q == 1 ? 480 : 720);
-                if (active) gx_rrect(left, y, 44, 22, 11, RGB(C_ACC));
-                gx_text_c(left + 22, y + 4, S_SMALL, RGB(active ? C_TEXT : C_SUB), labels[q]);
-                hit(left, y, 44, 22, H_SET, (i << 4) | q);
-            }
-            break;
-        }
+        case ST_MAXQ: seg2(x, y, 62, "480p", "720p", g_maxq == 480, i); break;
         case ST_WIDE: seg2(x, y, 62, "400 px", "800 px", !g_wide, i); break;
         case ST_SUBSIZE: {
             char t[16];
@@ -1597,8 +1586,7 @@ static void tap(int x, int y)
     case H_SET: {
         int row = a >> 4, o = a & 15;
         g_ssel = row;
-        if (row == ST_MAXQ) set_change(row, o == 0 ? 360 : o == 1 ? 480 : 720);
-        else set_change(row, o == 2 ? -1 : o == 3 ? 1 : o == 4 ? 2 : o);
+        set_change(row, o == 2 ? -1 : o == 3 ? 1 : o == 4 ? 2 : o);
         break;
     }
     case H_BACK: show_close(); break;
@@ -1713,7 +1701,7 @@ static void keys_settings(u32 k)
 {
     if ((k & KEY_DOWN) && g_ssel + 1 < ST_N) g_ssel++;
     if ((k & KEY_UP) && g_ssel > 0) g_ssel--;
-    if (g_ssel == ST_SUBSIZE || g_ssel == ST_LANG || g_ssel == ST_MAXQ) {
+    if (g_ssel == ST_SUBSIZE || g_ssel == ST_LANG) {
         if (k & KEY_LEFT) set_change(g_ssel, -1);
         if (k & KEY_RIGHT) set_change(g_ssel, 1);
         if (k & KEY_A) set_change(g_ssel, 2);

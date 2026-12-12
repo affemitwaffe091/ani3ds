@@ -21,13 +21,13 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 ## Features
 - Search, episode lists, watch history ("continue")
 - Sub / dub with UTF-8 subtitles (VTT/SRT/ASS). The shared 3DS font supports different characters by region. Missing glyphs appear as question marks. Subtitle size ranges from 75 to 200%.
-- HLS streaming up to 720p (choose 360p, 480p or 720p, including cinema-wide 720p), also with a separate audio track
+- HLS streaming up to 720p (480p by default, optional 720p, including cinema-wide 720p), also with a separate audio track
 - Clean picture: the GPU scales the video to the screen with smoothing (no line patterns in dark scenes)
 - 720p is shrunk to half size by the hardware decoder and then scaled by the GPU, so even busy 3D CG shows play at full frame rate
 - Picture and sound stay in sync: if the decoder can't keep up, it leaves out single frames that nothing else depends on instead of falling behind
 - Survives short Wi-Fi drops: downloads wait for the connection and resume where they broke off
 - Seeking lands on the keyframe at or just before the target (up to a few seconds early), so the picture starts at once
-- Select 360p to prefer a lower bitrate. If no qualifying stream is available, the player can use a listed 480p variant. A source without resolution metadata can still open at its native resolution. The playback panel shows the actual height.
+- Max quality sets the preferred upper limit. Lower-resolution streams can still play when available. The playback panel shows the actual height.
 - If a server fails, the next one can continue at the saved position.
 - Closing the lid pauses playback (buttons are ignored while it is closed); press A to continue after opening. If the console sleeps, playback reopens at the same spot after waking up
 - Uses the free RAM as buffer (about 65 MB: minutes of read-ahead, and jumps back or forward inside it play without downloading again)
@@ -110,7 +110,6 @@ The workflow uses the container's Mozilla-based CA certificate bundle instead of
 ## Credits
 
 - [Miruro3DS](https://github.com/anon-uk/Miruro3DS) inspired the touch controls, resume display and subtitle improvements.
-- [shrkk/ani3ds](https://github.com/shrkk/ani3ds) inspired the 360p preset and SD fallback.
 - [ani-cli](https://github.com/pystardust/ani-cli) for the scraping flow
 - [FourthTube](https://github.com/erievs/FourthTube) for the MVD setup and RSF
 - [Video player for 3DS](https://github.com/Core-2-Extreme/Video_player_for_3DS) (Core-2-Extreme) for the MVD output handling that makes H.264 with B-frames play smoothly, and the GPU display (full-size decode, scaled by the GPU)

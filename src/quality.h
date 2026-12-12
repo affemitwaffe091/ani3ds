@@ -1,13 +1,16 @@
 #ifndef ANI_QUALITY_H
 #define ANI_QUALITY_H
-static inline int quality_step(int height, int direction)
+
+enum { QUALITY_DEFAULT = 480 };
+
+static inline int quality_toggle(int height)
 {
-    if (direction < 0) return height == 720 ? 480 : height == 480 ? 360 : 720;
-    return height == 360 ? 480 : height == 480 ? 720 : 360;
+    return height == 720 ? QUALITY_DEFAULT : 720;
 }
 
+/* Retired lower presets and missing settings use the New 3DS default. */
 static inline int quality_load(int height)
 {
-    return height == 360 ? 360 : height >= 720 ? 720 : 480;
+    return height >= 720 ? 720 : QUALITY_DEFAULT;
 }
 #endif

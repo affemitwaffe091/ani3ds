@@ -54,8 +54,9 @@ int main(void)
 {
     subtitles();
     controls();
-    assert(quality_load(0) == 480 && quality_load(360) == 360 && quality_load(720) == 720);
-    assert(quality_step(720,1) == 360 && quality_step(360,-1) == 720);
-    assert(quality_step(480,-1) == 360 && quality_step(480,1) == 720);
+    assert(QUALITY_DEFAULT == 480 && quality_load(0) == 480);
+    assert(quality_load(360) == 480 && quality_load(480) == 480);
+    assert(quality_load(720) == 720);
+    assert(quality_toggle(480) == 720 && quality_toggle(720) == 480);
     puts("UTF-8 cues, touch gestures and quality presets passed");
 }

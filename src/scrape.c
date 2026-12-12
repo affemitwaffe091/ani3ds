@@ -766,8 +766,7 @@ static int probe(source_t *s, int maxq, CURL *client)
         return -2;
     }
     int h = master_fit(m, maxq, &s->width);
-    if (h < 0 && maxq == 360) s->fallback_height = master_fit(m, 480, &s->width);
-    if ((h > 0 || s->fallback_height > 0) && size <= 65536) s->master = m;
+    if (h > 0 && size <= 65536) s->master = m;
     else free(m);
     return h;
 }
@@ -785,7 +784,7 @@ int ani_pick(source_t *v, int n, int maxq, char *err, size_t errlen)
 {
     CURL *client = curl_easy_init();
     if (!client) { snprintf(err, errlen, "cannot start network request"); return -1; }
-    int probes = 0, chosen = -1, fallback = -1;
+    int probes = 0, chosen = -1;
     for (int group = 0; group < 4; group++) {
         int best = -1;
         const source_t *mirror = NULL;
@@ -793,7 +792,7 @@ int ani_pick(source_t *v, int n, int maxq, char *err, size_t errlen)
             source_t *s = &v[i];
             if (source_group(s) != group || s->height == -3 || s->height == -2)
                 continue;
-            /* One answering mirror establishes the provider's available qualities.
+            /* A compatible mirror establishes the provider's available qualities.
              * A failed mirror never suppresses another host. After playback fails,
              * its -3 state lets the next listed mirror be tried on the next pass. */
             if (mirror && !strcmp(mirror->provider, s->provider) &&
@@ -807,21 +806,14 @@ int ani_pick(source_t *v, int n, int maxq, char *err, size_t errlen)
                     !strcmp(v[j].origin, s->origin))
                     duplicate = 1;
             if (duplicate) { s->height = -3; continue; }
-            if (!s->hls && s->height > maxq) {
-                if (maxq == 360 && s->height <= 480) s->fallback_height = s->height;
-                s->height = -1;
-            }
+            if (!s->hls && s->height > maxq) s->height = -1;
             if (!s->height) {
                 if (probes == 8) { chosen = best >= 0 ? best : -2; goto done; }
                 s->height = probe(s, maxq, client);
                 probes++;
             }
-            if (s->height == -1) {
-                /* A sibling mirror can have a lower variant. Exhaust eligible
-                 * streams before trying the first compatible SD fallback. */
-                if (maxq == 360 && s->fallback_height > 0 && fallback < 0) fallback = i;
-                continue;
-            }
+            /* An over-limit variant does not rule out a compatible sibling. */
+            if (s->height == -1) continue;
             if (s->height == maxq) { chosen = i; goto done; }
             if (s->height > 0) {
                 mirror = s;
@@ -829,11 +821,6 @@ int ani_pick(source_t *v, int n, int maxq, char *err, size_t errlen)
             }
         }
         if (best >= 0) { chosen = best; goto done; }
-    }
-    if (fallback >= 0) {
-        chosen = fallback;
-        v[chosen].height = v[chosen].fallback_height;
-        goto done;
     }
     snprintf(err, errlen, "no reachable stream up to %dp from %d listed sources", maxq, n);
 done:

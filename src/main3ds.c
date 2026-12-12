@@ -64,7 +64,7 @@ int g_nhist;
 
 char g_mode[8] = "sub";
 int g_subs_on = 1;
-int g_maxq = 480;        /* largest stream height to pick when smaller ones exist */
+int g_maxq = QUALITY_DEFAULT;        /* largest stream height to pick when smaller ones exist */
 int g_wide = 1;                 /* 800 px top screen (videos and the graphical interface) */
 int g_subsize = 100;     /* subtitle size in percent (D-pad up/down while playing) */
 int g_bot_off;                  /* bottom screen backlight off (SELECT) */
@@ -223,7 +223,7 @@ static void apply_setting(int id, int during_playback)
     switch (id) {
     case S_MODE: strcpy(g_mode, strcmp(g_mode, "sub") ? "sub" : "dub"); break;
     case S_SUBS: g_subs_on = !g_subs_on; break;
-    case S_MAXQ: g_maxq = quality_step(g_maxq, 1); break;
+    case S_MAXQ: g_maxq = quality_toggle(g_maxq); break;
     case S_WIDE: g_wide = !g_wide; break;
     case S_SCREEN: g_bot_off = !g_bot_off; bottom_light(!g_bot_off); return;
     case S_SUBSIZE: g_subsize = 100; overlay_set_size(100); break;   /* the "reset" button */
@@ -1055,7 +1055,7 @@ int play_episode(int ei, char *msg, size_t msglen)
             g_reopen = 0;
             vp_wide = g_wide;
             vp_set_ui(&g_ui);
-            vp_max_h = g_maxq == 360 && s->height > 360 ? 480 : g_maxq;
+            vp_max_h = g_maxq;
             vp_master_text = s->master;
             vp_master_url = s->final_url[0] ? s->final_url : s->url;
             snprintf(vp_origin, sizeof vp_origin, "%s", s->origin);
