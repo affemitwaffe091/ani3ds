@@ -204,6 +204,7 @@ static int fill_anime(const jval *it, anime_t *a)
     cpy(a->id, sizeof a->id, id);
     const jval *ext = get2(it, "external_ids", "externalIds");
     cpy(a->al, sizeof a->al, js_raw(js_at(js_get(ext, "anilist"), 0)));
+    cpy(a->mal, sizeof a->mal, js_raw(js_at(js_get(ext, "mal"), 0)));
     const jval *t = js_get(it, "title");
     const char *title = js_str(js_get(t, "english"));
     if (!title || !title[0]) title = js_str(js_get(t, "romaji"));
@@ -352,6 +353,11 @@ void ani_home_free(home_t *h)
 /* ------------------------------------------------------------ episodes + details */
 
 static int is_episodes(const jval *v) { return js_type(v) == J_ARR && js_get(js_at(v, 0), "number"); }
+static int is_watch_data(const jval *v)
+{
+    return js_get(v, "media") && js_get(v, "externalIds");
+}
+
 static int is_media(const jval *v) { return js_type(v) == J_OBJ && js_get(v, "title") && (js_get(v, "coverImage") || js_get(v, "episodeCounts")); }
 
 static int cmp_ep(const void *a, const void *b)
@@ -375,7 +381,15 @@ int ani_show_on(CURL *worker, const char *id, anime_t *info, episode_t **out, ch
 #define MS(f) if (t.f[0]) memcpy(info->f, t.f, sizeof t.f)
 #define MI(f) if (t.f) info->f = t.f
         MS(title); MS(type); MS(cover); MS(backdrop); MS(banner); MS(genres); MS(status); MS(season); MS(studio);
-        MS(next_at); MS(desc);
+        MS(next_at); MS(desc); MS(mal);
+        /* On watch pages the IDs are siblings of media. Restrict lookup
+         * to the selected show so a recommendation cannot supply its ID. */
+        const jval *page = js_find(d, "data", is_watch_data);
+        if (page && js_get(page, "media") == m && !strcmp(id, t.id)) {
+            const jval *ids = js_get(page, "externalIds");
+            const char *mal = js_raw(js_at(js_get(ids, "mal"), 0));
+            if (mal) cpy(info->mal, sizeof info->mal, mal);
+        }
         MI(sub); MI(dub); MI(score); MI(eps); MI(dur); MI(next_ep); MI(color);
 #undef MS
 #undef MI

@@ -113,11 +113,12 @@ static void prepare(CURL *e, int shared)
 
 void pb_curl_prepare(void *ce) { prepare(ce, 1); }
 
-typedef struct { char *p; size_t n, cap; } buf_t;
+typedef struct { char *p; size_t n, cap, limit; } buf_t;
 static size_t on_body(char *d, size_t sz, size_t n, void *u)
 {
     buf_t *b = u;
     size_t t = sz * n;
+    if (b->limit && t > b->limit - b->n) return 0;
     if (b->n + t + 1 > b->cap) {
         size_t nc = b->cap ? b->cap : 65536;
         while (b->n + t + 1 > nc) nc *= 2;
@@ -217,4 +218,26 @@ char *net_get2(const char *url, const char *referer, const char *origin,
 char *net_image_get(CURL *worker, const char *url, long *status, size_t *len, char *err, size_t errlen)
 {
     return fetch(worker, 1, url, NULL, NULL, status, len, err, errlen, 30000L, NULL, 0);
+}
+
+/* Metadata uses a private handle, no shared cookies or media headers.
+ * Bound the decompressed response as well as the request time. */
+char *net_skip_get(const char *url, long *status)
+{
+    *status = 0;
+    CURL *e = curl_easy_init();
+    if (!e) return NULL;
+    prepare(e, 0);
+    buf_t b = { .limit = 16384 };
+    curl_easy_setopt(e, CURLOPT_URL, url);
+    curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 3500L);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(e, CURLOPT_WRITEDATA, &b);
+    CURLcode rc = curl_easy_perform(e);
+    curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, status);
+    curl_easy_cleanup(e);
+    if (rc == CURLE_OK && *status == 200) return b.p;
+    free(b.p);
+    return NULL;
 }

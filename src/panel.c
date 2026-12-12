@@ -21,6 +21,7 @@
 static struct {
     panel_drag drag;
     const char *episode;
+    const skip_track *track;
     double duration;
     u64 battery_at, last_drag;
     u8 battery, charging;
@@ -132,10 +133,12 @@ void panel_draw(const vp_state *s)
     }
     panel.duration = s->dur;
     rect(0, 0, 320, 240, BG);
-    if (width(g_show.title, 18) > 246) {
-        text(14, 6, 226, 18, WHITE, g_show.title);
-        text(240, 6, 20, 18, WHITE, "...");
-    } else text(14, 6, 246, 18, WHITE, g_show.title);
+    if (width(g_show.title, 18) > 154) {
+        text(14, 6, 136, 18, WHITE, g_show.title);
+        text(150, 6, 20, 18, WHITE, "...");
+    } else text(14, 6, 154, 18, WHITE, g_show.title);
+    round_box(175, 3, 91, 28, 9, g_autoskip ? ACCENT : CARD);
+    center(220, 9, 14, g_autoskip ? WHITE : DIM, g_autoskip ? "Skip ON" : "Skip OFF");
     round_box(277, 11, 26, 13, 3, DIM);
     rect(279, 13, 22, 9, BG);
     rect(304, 15, 2, 5, DIM);
@@ -143,11 +146,11 @@ void panel_draw(const vp_state *s)
         rect(281+4*i, 14, 3, 7, panel.battery < 2 ? COLOR(0xff906e) : MINT);
     if (panel.charging) center(269, 10, 13, MINT, "+");
     char b[100];
-    snprintf(b, sizeof b, "Episode %s   /   %s", panel.episode, !strcmp(g_mode,"dub") ? "Dub" : "Sub");
-    text(15, 29, 147, 13, LILAC, b);
+    snprintf(b, sizeof b, "Ep %s  /  %s", panel.episode, !strcmp(g_mode,"dub") ? "Dub" : "Sub");
+    text(15, 33, 99, 13, LILAC, b);
     if (s->height) {
         snprintf(b, sizeof b, "%dp   %d fps   %ds buffer", s->height, s->fps_drawn, (int)s->buffered);
-        text(305-width(b,13), 29, 150, 13, DIM, b);
+        text(305-width(b,13), 33, 150, 13, DIM, b);
     }
     double preview = panel.drag.dragging ? panel.drag.target : s->seek_to;
     double at = preview >= 0 ? preview : s->pos;
@@ -158,6 +161,16 @@ void panel_draw(const vp_state *s)
     rect(16, 57, 288, 5, EDGE);
     rect(16, 57, buf, 5, COLOR(0x666989));
     rect(16, 57, pos, 5, LILAC);
+    /* Keep both ranges visible over the played and buffered portions. */
+    for (int i = 0; i < SKIP_COUNT; i++) {
+        if (!skip_visible(panel.track, i, s->dur)) continue;
+        const skip_range *r = &panel.track->range[i];
+        u16 color = i == SKIP_OP ? COLOR(0xffbf55) : COLOR(0x49d5ff);
+        int start = (int)(288 * r->start / s->dur);
+        int end = r->end >= s->dur ? 288 : (int)(288 * r->end / s->dur);
+        rect(16+start, 55, end > start ? end-start : 1, 9, color);
+        center(121+25*i, 33, 13, color, i == SKIP_OP ? "OP" : "ED");
+    }
     round_box(10+pos, 53, 12, 12, 6, WHITE);
     clock_text(b, (int)at);
     text(14, 69, 86, 14, preview >= 0 ? LILAC : WHITE, b);
@@ -187,10 +200,13 @@ void panel_draw(const vp_state *s)
     GSPGPU_FlushDataCache(screen, sizeof fb);
 }
 
-void panel_open(const char *episode)
+int panel_dragging(void) { return panel.drag.dragging; }
+
+void panel_open(const char *episode, const skip_track *track)
 {
     memset(&panel, 0, sizeof panel);
     panel.episode = episode;
+    panel.track = track;
     vp_state loading = {.buffering = 1, .seek_to = -1};
     panel_draw(&loading);
 }

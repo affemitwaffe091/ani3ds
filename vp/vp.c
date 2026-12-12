@@ -1934,6 +1934,13 @@ int vp_play(const char *url, const char *referer, const char *title, char *err, 
             skip_sum = 0;
             skip_t = 0;
         }
+        /* Manual navigation and pause always win. Use the same parked
+         * decoder, GPU and audio reset as an ordinary timeline seek. */
+        if (seek_tgt == -1e9 && !skip_t && !lid_closed && !paused && started &&
+            !sync_hold && !(k & KEY_START) && g_ui && g_ui->auto_seek) {
+            double jump = g_ui->auto_seek(shown_pts, duration);
+            if (jump >= 0 && isfinite(jump)) seek_tgt = jump;
+        }
         if (seek_tgt > -1e8) {
             if (seek_tgt > duration - 1) seek_tgt = duration - 1;
             if (seek_tgt < 0) seek_tgt = 0;

@@ -38,6 +38,7 @@ typedef struct {
     u32 (*tick)(u32 kdown, double *seek, int *refresh); /* UI keys and optional absolute seek */
     /* subtitle mask for pts: 400 x rows bytes (high nibble text, low nibble outline coverage 0-15); *changed when it differs */
     const u8 *(*sub_mask)(double pts, int *rows, int *changed);
+    double (*auto_seek)(double pos, double duration); /* negative when no jump is due */
 } vp_ui;
 extern volatile int vp_quit_req;            /* set from tick to stop playback */
 void vp_net_pool_begin(void);

@@ -11,6 +11,7 @@
 typedef struct {
     char id[96];         /* miruro show id (used in /watch/<id>/..) */
     char al[16];         /* AniList id: what history is keyed on (ids can change, AniList does not) */
+    char mal[16];        /* MyAnimeList ID from the selected show */
     char title[200];     /* english, else romaji */
     char type[16];       /* TV, Movie, OVA ... */
     int sub, dub;        /* released episode counts (0 = unknown/none) */

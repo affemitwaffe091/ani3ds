@@ -26,6 +26,23 @@
 #include "quality.h"
 #include "panel.h"
 
+int g_autoskip;
+static skip_track times;
+
+typedef struct {
+    char url[180];
+    long status;
+    skip_track result;
+} skip_job;
+
+static void load_times(void *arg)
+{
+    skip_job *j = arg;
+    char *body = net_skip_get(j->url, &j->status);
+    skip_parse(&j->result, body);
+    free(body);
+}
+
 /* libctru's default main stack is 32 KB; ffmpeg's stream probing decodes
  * H.264 on this thread and needs much more (crashed in ff_h264 at 0.1) */
 u32 __stacksize__ = 2 * 1024 * 1024;
@@ -360,8 +377,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\n",
-            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position());
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\n",
+            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip);
     fclose(f);
 }
 
@@ -382,6 +399,7 @@ static void load_config(void)
         }
         if (!strncmp(l, "maxq=", 5)) g_maxq = quality_load(atoi(l + 5));
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
+        if (!strncmp(l, "autoskip=", 9)) g_autoskip = atoi(l + 9) != 0;
         if (!strncmp(l, "subpos=", 7)) overlay_set_position(atoi(l + 7));
         if (!strncmp(l, "subsize=", 8)) { overlay_set_size(atoi(l + 8)); g_subsize = overlay_size(); }
         if (!strncmp(l, "ui=text", 7)) g_ui_text = 1;
@@ -826,6 +844,11 @@ static u32 vp_tick_cb(u32 k, double *seek, int *refresh)
     if (g_gui) {
         switch (panel_input(k, seek, refresh)) {
         case PANEL_WAKE: if (g_bot_off) apply_setting(S_SCREEN, 1); return k & ~KEY_SELECT;
+        case PANEL_SKIP:
+            g_autoskip = !g_autoskip;
+            if (g_autoskip) times.used = 0;
+            playback_config_dirty = 1;
+            break;
         case PANEL_STOP: k |= KEY_B; break;
         case PANEL_BACK: k |= KEY_LEFT; break;
         case PANEL_PAUSE: k |= KEY_A; break;
@@ -883,7 +906,15 @@ static const u8 *vp_submask_cb(double pts, int *rows, int *changed)
     return overlay_mask(sub_text(pts), rows, changed);
 }
 
-static const vp_ui g_ui = { vp_log_cb, vp_status_cb, vp_overlay_cb, vp_tick_cb, vp_submask_cb };
+static double auto_seek(double pos, double duration)
+{
+    if (!g_gui || !g_autoskip || panel_dragging()) return -1;
+    double target = skip_target(&times, pos, duration);
+    if (target >= 0 && vp_debug) app_log("AniSkip jump %.3f -> %.3f", pos, target);
+    return target;
+}
+
+static const vp_ui g_ui = { vp_log_cb, vp_status_cb, vp_overlay_cb, vp_tick_cb, vp_submask_cb, auto_seek };
 
 static void consoles_init(void)
 {
@@ -913,7 +944,7 @@ static void video_screens(const episode_t *e)
     gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     gfxScreenSwapBuffers(GFX_BOTTOM, false);
-    panel_open(e->num);
+    panel_open(e->num, &times);
 }
 
 /* resolve + play episode index ei; returns 0 played, 1 next requested/finished, <0 error */
@@ -939,6 +970,13 @@ int play_episode(int ei, char *msg, size_t msglen)
     snprintf(g_checkpoint_ep, sizeof g_checkpoint_ep, "%s", e->num);
     g_last_checkpoint = osGetTime();
     int fails = 0, drops = 0, started = 0;
+    times = (skip_track){0};
+    skip_job job = {0};
+    Thread lookup = NULL;
+    /* Load once alongside the existing source request. Join before any
+     * error return or player startup, keeping HTTPS off the playback loop. */
+    if (g_gui && skip_url(job.url, sizeof job.url, g_show.mal, e->num))
+        lookup = threadCreate(load_times, &job, 96 * 1024, 0x32, -2, false);
     u64 startup_began = osGetTime();
     for (;;) {
         busy("finding servers");
@@ -947,6 +985,14 @@ int play_episode(int ei, char *msg, size_t msglen)
         g_nsrc = 0;
         u64 source_start = osGetTime();
         g_nsrc = ani_sources(g_show.id, e->num, g_mode, &g_src, err, sizeof err);
+        if (lookup) {
+            threadJoin(lookup, U64_MAX);
+            threadFree(lookup);
+            lookup = NULL;
+            times = job.result;
+            if (vp_debug) app_log("AniSkip HTTP %ld OP %.2f-%.2f ED %.2f-%.2f", job.status,
+                times.range[0].start, times.range[0].end, times.range[1].start, times.range[1].end);
+        }
         app_log("startup source list %lums (%d listed)", (unsigned long)(osGetTime() - source_start), g_nsrc);
         if (g_nsrc <= 0) { snprintf(msg, msglen, "Episode %s: %s", e->num, err); return -1; }
         logf_("%d servers\n", g_nsrc);

@@ -2,7 +2,7 @@
 #define ANI_PANEL_INPUT_H
 
 typedef enum {
-    PANEL_NONE, PANEL_WAKE, PANEL_STOP, PANEL_BACK, PANEL_PAUSE, PANEL_FORWARD,
+    PANEL_NONE, PANEL_WAKE, PANEL_SKIP, PANEL_STOP, PANEL_BACK, PANEL_PAUSE, PANEL_FORWARD,
     PANEL_NEXT, PANEL_SUBS, PANEL_POSITION, PANEL_SMALLER, PANEL_RESET, PANEL_LARGER,
     PANEL_WIDTH, PANEL_QUIETER, PANEL_VOLUME, PANEL_LOUDER
 } panel_action;
@@ -31,6 +31,7 @@ static inline panel_action panel_event(panel_drag *d, int pressed, int held,
         return PANEL_NONE;
     }
     if (!pressed || x < 8 || x >= 312) return PANEL_NONE;
+    if (x >= 174 && x < 268 && y < 33) return PANEL_SKIP;
     if (y >= 93 && y < 146)
         return x < 65 ? PANEL_STOP : x < 128 ? PANEL_BACK : x < 192 ? PANEL_PAUSE :
                x < 255 ? PANEL_FORWARD : PANEL_NEXT;

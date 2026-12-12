@@ -45,6 +45,12 @@ In the graphical interface, tap the timeline or drag to preview a time. Release 
 - Tap **400 px** or **800 px** to change the top screen width and reopen near the same position.
 - Press **SELECT** to switch off the lower screen. The first tap wakes it without activating a control.
 
+### AniSkip
+
+The graphical player marks the opening (**OP**, gold) and ending (**ED**, blue) on the timeline. Tap **Skip OFF** at the top right to turn on automatic skipping. Tap **Skip ON** to turn it off. This preference starts off and is saved when playback closes. Markers stay visible in both modes.
+
+The player looks up the MyAnimeList ID and episode number on [AniSkip](https://aniskip.com/) while it finds stream servers, even with automatic skipping off. Missing timings, unavailable service, non-integer episodes and incompatible runtimes leave playback unchanged. A skipped section can be replayed by rewinding. Like manual seeks, jumps can land a few seconds early on a keyframe. Credits that end before a final scene use the end of the marked section as the target.
+
 ## Controls
 **Graphical interface:** D-pad / Circle Pad move, A open, B back, L / R switch tabs, X search, Y refresh (Home) / remove (History), START exit; touch works everywhere
 

@@ -2,6 +2,7 @@
 #define NET_H
 #include <stddef.h>
 #include <curl/curl.h>
+char *net_skip_get(const char *url, long *status);
 char *net_image_get(CURL *worker, const char *url, long *status, size_t *len, char *err, size_t errlen);
 
 /* one-time setup; ca_bundle may be NULL on Linux (system store) */
