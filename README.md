@@ -42,6 +42,8 @@ Select an episode in the graphical interface and tap **Download**. Ani3DS select
 
 Watch downloaded episodes from the **Saved** tab without a connection to the provider. A saved episode can also be played from its episode page. The Saved tab shows the episode, resolution, audio mode and size. Press A to play, Y to delete (with confirmation), or tap the delete icon.
 
+Downloads use 32 KiB TCP socket buffers and next-segment prefetching for selected single-rendition HLS streams, inspired by [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP). The app requests a 4 MiB socket-service pool (falls back to 2 MiB). Separate-audio streams retain the existing fetch policy. Streaming playback does not use the download-specific socket tuning or prefetch.
+
 Downloads run in the foreground with a percentage indicator. Press B to cancel. A cancelled or failed transfer does not appear in the library. It must be restarted rather than resumed. Files are stored in `sdmc:/3ds/ani3ds/downloads/` with a 2 GiB per-file safety limit and a 256-entry library limit. Offline playback uses local subtitle files; online AniSkip timing lookup is not performed.
 
 The FFmpeg build must include the MP4 muxer and AAC ADTS-to-ASC bitstream filter. The dependency build script enables both.
@@ -118,6 +120,8 @@ The workflow uses the container's Mozilla-based CA certificate bundle instead of
 - `dev/patches/` the scripted edits made during development (history only)
 
 ## Credits
+
+- [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP) (Octoblimp) inspired the 3DS socket-buffer and socket-pool tuning.
 
 - [Miruro3DS](https://github.com/anon-uk/Miruro3DS) inspired the touch controls, resume display and subtitle improvements.
 - [ani-cli](https://github.com/pystardust/ani-cli) for the scraping flow

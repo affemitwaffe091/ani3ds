@@ -848,7 +848,7 @@ static void download_selected(void)
             svcExitProcess();
             for (;;) svcSleepThread(1000000000LL);
         }
-        if (running && osGetTime()-drawn>=250) {
+        if (running && osGetTime()-drawn>=500) {
             int pct=__atomic_load_n(&job.percent,__ATOMIC_ACQUIRE);
             if (__atomic_load_n(&job.cancel,__ATOMIC_ACQUIRE))
                 snprintf(progress,sizeof progress,"Cancelling...");

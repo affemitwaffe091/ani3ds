@@ -1673,6 +1673,7 @@ int vp_download(const char *url, const char *referer, const char *path, int hls,
     err[0]=0;
     snprintf(vp_referer,sizeof vp_referer,"%s",referer?referer:"");
     vp_net_set_priority(0x33);
+    vp_net_download_mode(1);
     av_log_set_level(vp_debug ? AV_LOG_VERBOSE : AV_LOG_ERROR);
     av_log_set_callback(vp_debug ? vp_av_log_cb : av_log_default_callback);
     vp_net_pool_begin();
@@ -1687,6 +1688,11 @@ int vp_download(const char *url, const char *referer, const char *path, int hls,
     in->max_analyze_duration=3*AV_TIME_BASE;
     av_dict_set(&opts,"protocol_whitelist","http,https,crypto,data,file,tcp,tls",0);
     av_dict_set(&opts,"http_persistent","0",0);
+    /* Use libavformat's built-in next-segment lookahead with our threaded
+     * curl protocol. Separate audio is already fetched concurrently; avoid
+     * doubling its connections on the 3DS's limited socket service. */
+    if (hls && chosen && strncmp(chosen,"data:",5))
+        av_dict_set(&opts,"http_multiple","1",0);
     rc=avformat_open_input(&in,chosen?chosen:url,hls?av_find_input_format("hls"):NULL,&opts);
     av_dict_free(&opts);
     if (rc<0 || (rc=avformat_find_stream_info(in,NULL))<0 || vp_net_should_abort()) goto end;
@@ -1788,6 +1794,7 @@ end:
     av_dict_free(&opts);
     free(chosen);
     vp_net_pool_end();
+    vp_net_download_mode(0);
     vp_net_abort=0;
     return ret;
 }

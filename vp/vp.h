@@ -13,6 +13,7 @@ extern double vp_start_at;        /* start playback at this position (seconds) w
 extern int vp_wide;
 extern int vp_gain;               /* audio volume in percent (100 = as decoded, up to 400) */               /* 800x240 top screen (twice the pixels across) */
 void vp_net_set_priority(s32 prio);
+void vp_net_download_mode(int enabled);
 void vp_net_startup_begin(void);
 void vp_net_startup_end(void);
 const char *vp_net_startup_error(void);

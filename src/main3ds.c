@@ -49,7 +49,7 @@ static void load_times(void *arg)
 u32 __stacksize__ = 2 * 1024 * 1024;
 
 #define DIR "sdmc:/3ds/ani3ds"
-#define SOC_SIZE 0x200000
+#define SOC_SIZE 0x400000
 #define ROWS 24                 /* list rows on the top screen */
 
 static PrintConsole top, bot;   /* bot: rows 0-17 of the bottom screen (help, log) */
@@ -1505,9 +1505,17 @@ int main(int argc, char **argv)
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
     if (!n3ds) printf("\x1b[31mThis is not a New 3DS: video needs the\nNew 3DS hardware decoder.\x1b[0m\n");
-    u32 *socbuf = memalign(0x1000, SOC_SIZE);
-    Result rc = socbuf ? socInit(socbuf, SOC_SIZE) : -1;
+    size_t soc_size=SOC_SIZE;
+    u32 *socbuf = memalign(0x1000, soc_size);
+    Result rc = socbuf ? socInit(socbuf, soc_size) : -1;
+    if (R_FAILED(rc)) {
+        free(socbuf);
+        soc_size=0x200000;
+        socbuf=memalign(0x1000,soc_size);
+        rc=socbuf?socInit(socbuf,soc_size):-1;
+    }
     if (R_FAILED(rc)) printf("\x1b[31msocInit failed: %08lx\x1b[0m\n", (unsigned long)rc);
+    else app_log("soc: %lu MiB socket pool",(unsigned long)(soc_size>>20));
     {   /* TLS randomness: the portlib's mbedtls_hardware_poll takes it from ssl:C (and does not
          * check errors), so that service must be open before the first https request */
         Result sr = sslcInit(0);

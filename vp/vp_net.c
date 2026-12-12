@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <curl/curl.h>
+#include <sys/socket.h>
 #include "pb.h"
 #include "vp.h"
 #include "net_retry.h"
@@ -40,6 +41,20 @@ volatile int vp_net_abort;        /* set by the player to unblock everything */
 char vp_referer[1024];
 char vp_origin[256];
 static s32 g_net_prio = 0x30;
+static int g_download_mode;
+void vp_net_download_mode(int enabled) { g_download_mode=enabled; }
+
+/* SpeedyFTP's hardware measurements favor 32 KiB data socket buffers.
+ * This is independent of curl's own receive buffer and our RAM ring. */
+static int tune_socket(void *unused, curl_socket_t fd, curlsocktype purpose)
+{
+    if (purpose==CURLSOCKTYPE_IPCXN) {
+        int size=32*1024;
+        setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof size);
+        setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof size);
+    }
+    return CURL_SOCKOPT_OK; /* retain default on unsupported settings */
+}
 vp_net_stats_t vp_net_stats;
 
 /* A completed handle keeps its private live connections. Ownership moves only
@@ -203,6 +218,8 @@ static void dl_thread(void *arg)
         return;
     }
     pb_curl_prepare(e);
+    if (g_download_mode)
+        curl_easy_setopt(e,CURLOPT_SOCKOPTFUNCTION,tune_socket);
     curl_easy_setopt(e, CURLOPT_NOPROGRESS, 0L);
 #if LIBCURL_VERSION_NUM >= 0x073600
     curl_easy_setopt(e, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
