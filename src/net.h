@@ -2,6 +2,7 @@
 #define NET_H
 #include <stddef.h>
 #include <curl/curl.h>
+int net_check_update(const char *installed, volatile int *cancel, char *out, size_t cap);
 char *net_skip_get(const char *url, long *status);
 char *net_image_get(CURL *worker, const char *url, long *status, size_t *len, char *err, size_t errlen);
 

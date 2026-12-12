@@ -49,6 +49,8 @@ $(OUT)/ani3ds.cia: $(OUT)/ani3ds.elf $(OUT)/ani3ds.smdh $(OUT)/ani3ds.bnr $(OUT)
 
 linux-test:
 	@mkdir -p $(OUT)
+	gcc -O1 -g -Wall -Wextra -Wno-unused-parameter -Isrc -o $(OUT)/update-test test/test_update.c src/net.c -lcurl -lpthread
+	$(OUT)/update-test
 	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c src/aniskip.c src/js.c -lm
 	$(OUT)/download-store-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/aniskip-test test/test_aniskip.c src/aniskip.c src/js.c -lm

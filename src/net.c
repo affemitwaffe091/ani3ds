@@ -8,6 +8,7 @@
 #include <string.h>
 #include <curl/curl.h>
 #include "net.h"
+#include "update.h"
 #include "pb.h"
 
 #ifdef __3DS__
@@ -240,4 +241,44 @@ char *net_skip_get(const char *url, long *status)
     if (rc == CURLE_OK && *status == 200) return b.p;
     free(b.p);
     return NULL;
+}
+
+static int update_aborted(void *ctx, curl_off_t total, curl_off_t received,
+                          curl_off_t upload, curl_off_t sent)
+{
+    (void)total; (void)received; (void)upload; (void)sent;
+    return __atomic_load_n((volatile int *)ctx, __ATOMIC_RELAXED);
+}
+
+/* HEAD only. Never follow the redirect, fetch an asset or share media
+ * connections, cookies or headers. Fail silently on an unavailable release. */
+int net_check_update(const char *installed, volatile int *cancel, char *out, size_t cap)
+{
+    if (!cap) return -1;
+    out[0] = 0;
+    if (__atomic_load_n(cancel, __ATOMIC_RELAXED)) return -1;
+    CURL *e = curl_easy_init();
+    if (!e) return -1;
+    prepare(e, 0);
+    curl_easy_setopt(e, CURLOPT_URL, RELEASES_URL "latest");
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "Ani3DS/UpdateCheck");
+    curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 3000L);
+    curl_easy_setopt(e, CURLOPT_XFERINFOFUNCTION, update_aborted);
+    curl_easy_setopt(e, CURLOPT_XFERINFODATA, (void *)cancel);
+    curl_easy_setopt(e, CURLOPT_NOPROGRESS, 0L);
+    CURLcode rc = curl_easy_perform(e);
+    long status = 0;
+    char *location = NULL;
+    curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_getinfo(e, CURLINFO_REDIRECT_URL, &location);
+    int ok = rc == CURLE_OK && location && !__atomic_load_n(cancel, __ATOMIC_RELAXED);
+    if (ok) {
+        const char *v = release_newer(installed, status, location);
+        if (v && strlen(v) < cap) strcpy(out, v);
+    }
+    curl_easy_cleanup(e);
+    return ok ? 0 : -1;
 }

@@ -21,6 +21,7 @@
 #include "gx.h"
 #include "img.h"
 #include "net.h"
+#include "update.h"
 #include "overlay.h"
 #include "vp.h"
 
@@ -141,7 +142,7 @@ static void modal(int kind, int arg, const char *text)
 }
 
 /* ------------------------------------------------------------ page loads on worker threads */
-enum { J_HOME, J_SEARCH, J_SHOW, J_COVERS, J_INFO, J_SUBSCAN };
+enum { J_HOME, J_SEARCH, J_SHOW, J_COVERS, J_INFO, J_SUBSCAN, J_UPDATE };
 typedef struct {
     int type;
     volatile int done;
@@ -164,6 +165,7 @@ typedef struct {
     int scan_count, scan_start;
     volatile int scan_progress, cancel;
     char language[32];
+    char release[RELEASE_VERSION_CAP];
     Thread th;
 } job_t;
 #define NJOBS 6
@@ -171,10 +173,16 @@ static job_t *g_jobs[NJOBS];
 static CURL *g_info_curl; /* only one completed-and-joined J_INFO worker uses this at a time */
 static job_t *g_jhome, *g_jsearch, *g_jshow, *g_jcovers, *g_jinfo, *g_jscan;   /* the ones whose result is still wanted */
 
+static job_t *g_jupdate;
+static char g_release[RELEASE_VERSION_CAP];
+
 static void job_main(void *arg)
 {
     job_t *j = arg;
     switch (j->type) {
+    case J_UPDATE:
+        j->rc = net_check_update(VERSION, &j->cancel, j->release, sizeof j->release);
+        break;
     case J_HOME:
         j->rc = ani_home(&j->home, j->err, sizeof j->err);
         break;
@@ -238,7 +246,7 @@ static void job_main(void *arg)
         j->rc = 0;
         break;
     }
-    j->done = 1;
+    __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
 }
 
 static job_t *job_new(int type)
@@ -260,8 +268,9 @@ static void job_go(job_t *j)
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
-    j->th = threadCreate(job_main, j, 96 * 1024, prio + 1, n3ds ? 2 : -2, false);
-    if (!j->th) j->th = threadCreate(job_main, j, 96 * 1024, prio + 1, -2, false);
+    prio = j->type == J_UPDATE ? 0x36 : prio + 1;
+    j->th = threadCreate(job_main, j, 96 * 1024, prio, n3ds ? 2 : -2, false);
+    if (!j->th) j->th = threadCreate(job_main, j, 96 * 1024, prio, -2, false);
     if (!j->th) { j->rc = -1; snprintf(j->err, sizeof j->err, "cannot start a thread"); j->done = 1; }
 }
 
@@ -905,10 +914,42 @@ static void queue_tick(void)
     }
 }
 
+/* Start at most one low priority request per launch, after the Home
+ * request has finished. The UI owns all state except the cancellation flag
+ * and the worker result, which is read only after joining the worker. */
+static void update_cancel(void)
+{
+    if (g_jupdate) __atomic_store_n(&g_jupdate->cancel, 1, __ATOMIC_RELAXED);
+}
+
+static void update_tick(void)
+{
+    static int attempted;
+    static u64 due;
+    if (g_tab != TAB_HOME || g_in_show || g_qthread || g_quit_gui || g_switch) {
+        due = 0;
+        update_cancel();
+        return;
+    }
+    if (attempted) return;
+    if (g_jhome || !g_home_st || g_modal) { due = 0; return; }
+    u64 t = now_ms();
+    if (!due) due = t + 1500;
+    if (t < due) return;
+    due = t + 10000;
+    u32 wifi = 0;
+    if (R_FAILED(ACU_GetWifiStatus(&wifi)) || !wifi) return;
+    g_jupdate = job_new(J_UPDATE);
+    if (!g_jupdate) return;
+    attempted = 1;
+    job_go(g_jupdate);
+}
+
 /* The MP4 remux fallback and player share FFmpeg/network globals. Do not
  * enter playback until the download thread and every segment worker joined. */
 static int queue_quiesce(void)
 {
+    update_cancel();
     if(!g_qthread)return 1;
     queue_cancel_worker();
     u64 t=now_ms();
@@ -1195,6 +1236,12 @@ static void top_bar(const char *section)
     gx_text_r(TOP_W - 10, 3, S_SMALL, RGB(C_SUB), clk);
     int ws = osGetWifiStrength();
     float wx = TOP_W - 18 - gx_text_w(clk, S_SMALL) - 14;
+    if (g_release[0] && section && !strcmp(section, "Home")) {
+        float x = 14 + gx_text_w("ani3ds", S_SMALL) + gx_text_w(section, S_SMALL) + 10;
+        char notice[48];
+        snprintf(notice, sizeof notice, "Update available v%s", g_release);
+        gx_text_fit(x, 3, S_SMALL, RGB(C_GOLD), notice, wx - x - 8);
+    }
     for (int i = 0; i < 3; i++) gx_rect(wx + i * 5, 13 - i * 3, 3, 3 + i * 3, i < ws ? RGB(C_SUB) : RGBA(C_SUB, 60));
 }
 
@@ -1816,10 +1863,17 @@ static int job_poll(void)
             g_scan_progress = j->scan_progress;
             changed = 1;
         }
-        if (!j->done) continue;
+        if (!__atomic_load_n(&j->done, __ATOMIC_ACQUIRE)) continue;
         if (j->th) { threadJoin(j->th, U64_MAX); threadFree(j->th); }
         g_jobs[i] = NULL;
         if (j == g_jhome) { g_jhome = NULL; home_done(j); changed = 1; }
+        else if (j == g_jupdate) {
+            g_jupdate = NULL;
+            if (!j->rc && j->release[0]) {
+                memcpy(g_release, j->release, sizeof g_release);
+                changed = 1;
+            }
+        }
         else if (j == g_jsearch) { g_jsearch = NULL; search_done(j); changed = 1; }
         else if (j == g_jshow) { g_jshow = NULL; show_done(j); changed = 1; }
         else if (j == g_jinfo) {
@@ -2271,6 +2325,7 @@ int gui_run(void)
         if (animate()) g_dirty = 1;
         info_tick();
         res_more_tick();
+        update_tick();
         if (now_ms() - g_last_draw > 15000) g_dirty = 1;   /* the clock */
         if (g_dirty || g_anim) render();
         else gspWaitForVBlank();

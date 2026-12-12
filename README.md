@@ -8,6 +8,7 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 ## Graphical interface
 - **Home** like the site's: Continue watching (your history), Spotlight, New episodes (sub and dub), Airing now, Upcoming, as rows of covers
+- Home shows **Update available** and the version when a newer [GitHub release](https://github.com/affemitwaffe091/ani3ds/releases/latest) exists. After Home loads, the app requests only the response headers once per launch. It stays silent offline and never installs updates automatically.
 - **Top screen** shows the focused show: backdrop, cover, title, type, season, episodes, studio, score, status, sub/dub counts, genres and synopsis (the site's lists only carry all of that for Spotlight; for the others the show's page is fetched in the background once you stay on an entry for a moment, which also makes opening it instant)
 - 800 px mode (Settings: Top screen) applies to the interface too: twice the detail across, the same layout
 - **Search** with the system keyboard, results as a cover grid; like on the site, more results load as you scroll down (24 per page)
@@ -101,6 +102,9 @@ Or download `ani3ds.cia` from [Releases](https://github.com/affemitwaffe091/ani3
 - `nol2` (empty file): run with the New 3DS L2 cache off
 
 ## Building
+
+Before publishing a stable release, set `VERSION` in `src/app.h` to the release number (for example `0.3.4`) and use the matching GitHub tag (for example `v0.3.4`). The Home notice compares numeric versions against GitHub’s latest release.
+
 Needs devkitARM + libctru, citro2d/citro3d, the 3DS portlibs (curl, mbedtls, zlib, libjpeg-turbo, libpng), makerom (Project_CTR), bannertool and a CA bundle; the paths are set at the top of the `Makefile`.
 
 ffmpeg 5.1 for the 3DS: copy `deps/ffmpeg/pbnet.c` into `libavformat/` of the ffmpeg source and run `deps/build-ffmpeg.sh` (adjust its paths). It adds a curl-backed http/https protocol (`pbnet`). Rebuild older FFmpeg libraries to enable the MP4 muxer and AAC bitstream filter required for the download fallback.
