@@ -44,6 +44,28 @@ static inline size_t annexb_first_slice(const uint8_t *data, size_t size)
     return size;
 }
 
+/* A decoder may leave Annex B trailing_zero_8bits (or CABAC zero
+ * padding) unconsumed. Only accept an all-zero suffix after progress
+ * through a complete NAL header and a nonzero payload byte. */
+static inline int annexb_mvd_zero_tail(const uint8_t *data, size_t size, size_t remaining)
+{
+    if (!data || !remaining || remaining >= size) return 0;
+    size_t consumed = size - remaining;
+    for (size_t i = consumed; i < size; i++)
+        if (data[i] != 0) return 0;
+    size_t start = annexb_start(data, consumed, 0), last = consumed;
+    while (start < consumed) {
+        last = start;
+        start = annexb_start(data, consumed, start + 3);
+    }
+    if (consumed - last < 5) return 0;
+    unsigned header = data[last + 3];
+    if ((header & 0x80) || !(header & 31)) return 0;
+    for (size_t i = last + 4; i < consumed; i++)
+        if (data[i] != 0) return 1;
+    return 0;
+}
+
 /* MVD reports a suffix length after consuming part of an Annex B buffer.
  * Resume only at an intact start code and require forward progress. */
 static inline size_t annexb_mvd_resume(const uint8_t *data, size_t size, size_t remaining)

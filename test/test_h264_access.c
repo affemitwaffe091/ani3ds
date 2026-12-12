@@ -33,6 +33,28 @@ int main(void)
     assert(annexb_mvd_resume(annexb, sizeof annexb, sizeof annexb - 5) == sizeof annexb);
     assert(annexb_mvd_resume(annexb, sizeof annexb, 3) == sizeof annexb);
 
+    /* Reproduce the observed 91-byte IDR suffix and reject nonzero,
+     * no-progress and truncated-header cases. */
+    uint8_t padded[91] = {0, 0, 1, 0x65};
+    padded[89] = 0x81;
+    assert(annexb_mvd_zero_tail(padded, sizeof padded, 1));
+    assert(!annexb_mvd_zero_tail(padded, sizeof padded, 0));
+    assert(!annexb_mvd_zero_tail(padded, sizeof padded, sizeof padded));
+    assert(!annexb_mvd_zero_tail(padded, sizeof padded, sizeof padded + 1));
+    assert(!annexb_mvd_zero_tail(padded, sizeof padded, 2));
+    padded[90] = 0x61;
+    assert(!annexb_mvd_zero_tail(padded, sizeof padded, 1));
+    const uint8_t zeros[] = {0,0,0,0,0,0};
+    assert(!annexb_mvd_zero_tail(zeros, sizeof zeros, 1));
+    const uint8_t header_only[] = {0,0,1,0x65,0,0};
+    assert(!annexb_mvd_zero_tail(header_only, sizeof header_only, 2));
+    const uint8_t next_nal[] = {0,0,1,0x65,0x81,0,0,1,0x61,0x80};
+    assert(!annexb_mvd_zero_tail(next_nal, sizeof next_nal, 5));
+    const uint8_t multi_pad[] = {0,0,1,0x65,0x81,0,0,0,0};
+    assert(annexb_mvd_zero_tail(multi_pad, sizeof multi_pad, 4));
+    const uint8_t invalid[] = {0,0,1,0xe5,0x81,0};
+    assert(!annexb_mvd_zero_tail(invalid, sizeof invalid, 1));
+
     const uint8_t late_headers[] = {0, 0, 1, 0x65, 0xaa,
                                    0, 0, 1, 0x67, 0xbb, 0, 0, 1, 0x68, 0xcc};
     assert(!h264_can_restart(h264_access_flags(late_headers, sizeof late_headers, 0), 0));

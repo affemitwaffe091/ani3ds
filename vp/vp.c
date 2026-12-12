@@ -140,7 +140,7 @@ typedef struct {
     int dphase;                     /* atomic: decoder phase and watchdog */
     int frames_out;                 /* atomic: decoder increments, main observes */
     int render_fail, nproc, npkt_v, shown, skipped;
-    unsigned partial_packets, submitted_pictures;
+    unsigned partial_packets, submitted_pictures, padding_replies;
     u32 last_hash; int fc_drawn, fc_new, fc_dec0, fps_drawn, fps_new, fps_dec; u64 fps_t;
     int loops, nblit; u64 work_sum, work_max, blit_sum, blit_max, vbl_sum;   /* debug timing */
     double last_cpts, dp_min, dp_max, dc_min, dc_max, prev_clock; char ptslog[400]; int nptslog;
@@ -1098,10 +1098,17 @@ static void video_decode(vp_ctx *c, AVPacket *p)
             if (!off) c->partial_packets++;
             size_t resume = annexb_mvd_resume(b, n - off, nal_out.remaining_size);
             if (resume == n - off) {
-                vp_log("mvd: invalid partial input (%lu bytes remain of %lu)",
-                       (unsigned long)nal_out.remaining_size, (unsigned long)(n - off));
-                worker_fail(c);
-                return;
+                if (!accepted || !annexb_mvd_zero_tail(b, n - off, nal_out.remaining_size)) {
+                    vp_log("mvd: invalid partial input (%lu bytes remain of %lu)",
+                           (unsigned long)nal_out.remaining_size, (unsigned long)(n - off));
+                    worker_fail(c);
+                    return;
+                }
+                /* Preserve the accepted picture and its PTS, then drain normally.
+                 * Do not submit a padding-only buffer to the hardware. */
+                if (vp_debug && c->padding_replies++ < 8)
+                    vp_log("mvd: accepted trailing zero padding (%lu bytes remain of %lu)",
+                           (unsigned long)nal_out.remaining_size, (unsigned long)(n - off));
             }
             next = off + resume;
         }
