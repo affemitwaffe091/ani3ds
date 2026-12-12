@@ -1,5 +1,6 @@
 #include "download.h"
 #include "download_rate.h"
+#include "download_pack.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -142,6 +143,19 @@ int main(void)
     f=fopen(path,"wb"); assert(f); fputs("abc",f); fclose(f);
     assert(!download_exists(&x));
     assert(!download_delete(&x));
+    /* DL5 packed episode can coexist with the old library and deletes cleanly. */
+    assert(!mkdir(dir,0700));
+    char digest[65];memset(digest,'a',64);digest[64]=0;
+    snprintf(path,sizeof path,"%s/manifest",dir);f=fopen(path,"wb");assert(f);fprintf(f,"%s\n",digest);fclose(f);
+    download_pack pack;assert(!pack_open(&pack,dir,digest,2,1,1,1));
+    assert(!pack_append(&pack,1,"def",NULL,3));
+    assert(!pack_append(&pack,0,"abc",NULL,3));assert(!pack_close(&pack));
+    snprintf(path,sizeof path,"%s/index.m3u8",dir);f=fopen(path,"wb");assert(f);fputs("#EXTM3U",f);fclose(f);
+    x.grouped=2;x.segments=2;x.bytes=6;
+    assert(!download_publish(&x)&&download_exists(&x));
+    assert(download_list(list,3)==1&&list[0].grouped==2);
+    snprintf(path,sizeof path,"%s/audio.ts",dir);assert(!truncate(path,1));
+    assert(!download_exists(&x));assert(!download_delete(&x));
     assert(!rmdir(DOWNLOAD_DIR));
     puts("Offline next, ordering, AniSkip, cache validation and queue migration passed");
     return 0;

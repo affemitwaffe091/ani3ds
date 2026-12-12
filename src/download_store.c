@@ -1,4 +1,5 @@
 #include "download.h"
+#include "download_pack.h"
 #include "quality.h"
 #include <strings.h>
 #include <stdio.h>
@@ -124,7 +125,7 @@ static int read_entry(const char *key, download_entry *e, int verify)
     download_path(e, "meta", path, sizeof path);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
-    int ok = read_line(f, ver, sizeof ver) && (!strcmp(ver, "ANI3DS-DL1") || !strcmp(ver,"ANI3DS-DL2") || !strcmp(ver,"ANI3DS-DL3") || !strcmp(ver,"ANI3DS-DL4")) &&
+    int ok = read_line(f, ver, sizeof ver) && (!strcmp(ver, "ANI3DS-DL1") || !strcmp(ver,"ANI3DS-DL2") || !strcmp(ver,"ANI3DS-DL3") || !strcmp(ver,"ANI3DS-DL4") || !strcmp(ver,"ANI3DS-DL5")) &&
         read_line(f,e->id,sizeof e->id) && read_line(f,e->al,sizeof e->al) &&
         read_line(f,e->title,sizeof e->title) && read_line(f,e->ep,sizeof e->ep) &&
         read_line(f,e->mode,sizeof e->mode) && read_line(f,e->lang,sizeof e->lang) &&
@@ -139,7 +140,7 @@ static int read_entry(const char *key, download_entry *e, int verify)
             int seg=0;
             ok=sscanf(line,"%d %llu %d",&e->height,&bytes,&seg)==3 && seg>0 && seg<=10000;
             e->segments=seg;
-            e->grouped=!strcmp(ver,"ANI3DS-DL4");
+            e->grouped=!strcmp(ver,"ANI3DS-DL5")?2:!strcmp(ver,"ANI3DS-DL4");
         }
     }
     fclose(f);
@@ -152,6 +153,10 @@ static int read_entry(const char *key, download_entry *e, int verify)
         if (!verify) {
             snprintf(path,sizeof path,"%s/index.m3u8",dir);
             return !stat(path,&st) && S_ISREG(st.st_mode) && st.st_size>0;
+        }
+        if(e->grouped==2){
+            snprintf(path,sizeof path,"%s/index.m3u8",dir);
+            return !stat(path,&st)&&S_ISREG(st.st_mode)&&st.st_size>0&&pack_complete(dir,e->segments,e->bytes);
         }
         uint64_t total=0;
         FILE *files=NULL;
@@ -285,7 +290,7 @@ static void remove_resources(const char *dir, int root)
             !strcmp(n,"video.m3u8") || !strcmp(n,"video.m3u8.part") ||
             !strcmp(n,"audio.m3u8") || !strcmp(n,"audio.m3u8.part") ||
             !strcmp(n,"files.txt") || !strcmp(n,"files.txt.part") ||
-            !strcmp(n,"manifest") || !strcmp(n,"manifest.part") || !strcmp(n,"resume.bin") || !strcmp(n,"resume.tmp") || resource) {
+            !strcmp(n,"pack.idx") || !strcmp(n,"video.ts") || !strcmp(n,"audio.ts") || !strcmp(n,"manifest") || !strcmp(n,"manifest.part") || !strcmp(n,"resume.bin") || !strcmp(n,"resume.tmp") || resource) {
             snprintf(path,sizeof path,"%s/%s",dir,n);
             remove(path);
         }
@@ -372,7 +377,7 @@ int download_publish(const download_entry *e)
     clean_line(safe.title); clean_line(safe.id); clean_line(safe.al);
     clean_line(safe.ep); clean_line(safe.lang);
     int ok = fprintf(f,"%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d %llu %d\n",
-                     safe.segments?(safe.grouped?"ANI3DS-DL4":"ANI3DS-DL3"):"ANI3DS-DL1",
+                     safe.segments?(safe.grouped==2?"ANI3DS-DL5":safe.grouped?"ANI3DS-DL4":"ANI3DS-DL3"):"ANI3DS-DL1",
                      safe.id,safe.al,safe.title,safe.ep,safe.mode,safe.lang,
                      safe.height,(unsigned long long)safe.bytes,safe.segments) > 0;
     if (fflush(f) || ferror(f)) ok = 0;

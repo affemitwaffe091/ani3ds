@@ -56,6 +56,19 @@ a success flash. At one battery bar or less without an adapter the app
 allows sleep and skips the alert. **Closed-lid downloads** and
 **Completion LED** can be turned off separately in Settings.
 
+### Packed downloads (DL5)
+
+New finite, unencrypted MPEG-TS HLS downloads use a single media file for
+muxed streams or one video and one audio file for split streams. Network
+workers keep downloading concurrently, but a dedicated writer serializes
+SD writes. Each worker uses a bounded 2 MiB buffer; unusually large segments
+spill to a temporary file. The compact, checksummed journal records verified
+segment offsets and sizes; local HLS byte ranges retain playback and seeking.
+Existing DL1–DL4 files and partials remain supported, and fMP4/AAC-resource
+playlists retain the existing file-based path. The app never re-encodes the video.
+The journal is flushed in batches of 16 and on pause/exit. After an interrupted
+write, unjournaled tail data is overwritten on resumption.
+
 ### Queue and playback
 
 Partial HLS downloads use a compact manifest-bound resume index. On resumption, Ani3DS reads directory entries in batches and matches saved sizes; missing, changed-size or unindexed files are checked or fetched again. The index is saved after the transfer workers stop, so an interrupted index write cannot make an incomplete file appear complete. Renewed CDN URLs still require the existing media sample checks.

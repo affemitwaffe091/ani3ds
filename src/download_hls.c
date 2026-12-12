@@ -14,6 +14,7 @@
 #include <mbedtls/sha256.h>
 #include "download.h"
 #include "download_index.h"
+#include "download_pack.h"
 #include "app.h"
 #include "net.h"
 #include "vp.h"
@@ -28,7 +29,7 @@ enum { MEDIA_TS, MEDIA_INIT, MEDIA_M4S, MEDIA_AAC };
 typedef struct { char **urls; unsigned char *kind; int n, cap, grouped; char *local; size_t len, alloc; } plan_t;
 static const char *extension(int k){return k==MEDIA_INIT?"mp4":k==MEDIA_M4S?"m4s":k==MEDIA_AAC?"aac":"ts";}
 static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t cap){
-    if (p->grouped) snprintf(out,cap,"%s/g%03d/%05d.%s",dir,i/DOWNLOAD_GROUP,i,extension(p->kind[i]));
+    if (p->grouped==1) snprintf(out,cap,"%s/g%03d/%05d.%s",dir,i/DOWNLOAD_GROUP,i,extension(p->kind[i]));
     else snprintf(out,cap,"%s/%05d.%s",dir,i,extension(p->kind[i]));
 }
 typedef struct {
@@ -36,6 +37,14 @@ typedef struct {
     char dir[160]; LightLock lock;
     uint32_t *sizes; /* each worker owns its assigned slot until join */
     int next, done, failed, unsupported; char error[128];
+    download_pack pack;
+    LightLock submit_lock;
+    LightEvent writer_ready,writer_done;
+    Thread writer;
+    int writer_stop,writer_result,writer_id;
+    const void *writer_data;
+    FILE *writer_spill;
+    unsigned writer_size;
 } pool_t;
 static int cancelled(download_job *j) { return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE); }
 static int http_url(const char *s) { return s && (!strncmp(s,"https://",8)||!strncmp(s,"http://",7)); }
@@ -216,7 +225,32 @@ static int socket_tune(void *arg,curl_socket_t fd,curlsocktype purpose)
     }
     return CURL_SOCKOPT_OK;
 }
-typedef struct { pool_t *p; FILE *f; unsigned bytes; unsigned char header[189]; } sink_t;
+#define PACK_MEMORY (2u*1024*1024)
+typedef struct {
+    pool_t *p; FILE *f; unsigned bytes;
+    unsigned char header[189],*memory;
+    char spill[192];
+} sink_t;
+static void packed_writer(void *arg)
+{
+    pool_t *p=arg;
+    for(;;){
+        LightEvent_Wait(&p->writer_ready);
+        if(p->writer_stop)break;
+        p->writer_result=pack_append(&p->pack,p->writer_id,p->writer_data,p->writer_spill,p->writer_size);
+        LightEvent_Signal(&p->writer_done);
+    }
+}
+static int submit_pack(pool_t *p,int idx,sink_t *s)
+{
+    LightLock_Lock(&p->submit_lock);
+    p->writer_id=idx;p->writer_data=s->memory;p->writer_spill=s->f;p->writer_size=s->bytes;
+    LightEvent_Signal(&p->writer_ready);
+    LightEvent_Wait(&p->writer_done);
+    int rc=p->writer_result;
+    LightLock_Unlock(&p->submit_lock);
+    return rc;
+}
 static int stopped(pool_t *p){return cancelled(p->job)||__atomic_load_n(&p->failed,__ATOMIC_ACQUIRE);}
 static size_t sink(char *data,size_t sz,size_t count,void *arg)
 {
@@ -226,7 +260,15 @@ static size_t sink(char *data,size_t sz,size_t count,void *arg)
     unsigned old=__atomic_load_n(live,__ATOMIC_RELAXED);
     do {if(n>TOTAL_CAP-old)return 0;}
     while(!__atomic_compare_exchange_n(live,&old,old+(unsigned)n,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
-    if(fwrite(data,1,n,s->f)!=n){__atomic_fetch_sub(live,(unsigned)n,__ATOMIC_RELAXED);return 0;}
+    int ok=1;
+    if(s->p->plan->grouped==2&&!s->f){
+        if(s->memory&&s->bytes+n<=PACK_MEMORY)memcpy(s->memory+s->bytes,data,n);
+        else{
+            s->f=fopen(s->spill,"w+b");
+            ok=s->f&&(!s->bytes||fwrite(s->memory,1,s->bytes,s->f)==s->bytes)&&fwrite(data,1,n,s->f)==n;
+        }
+    }else ok=fwrite(data,1,n,s->f)==n;
+    if(!ok){__atomic_fetch_sub(live,(unsigned)n,__ATOMIC_RELAXED);return 0;}
     if(s->bytes<sizeof s->header){
         size_t k=sizeof s->header-s->bytes;if(k>n)k=n;
         memcpy(s->header+s->bytes,data,k);
@@ -243,9 +285,11 @@ static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
     snprintf(part,sizeof part,"%s",path);
     strcpy(strrchr(part,'.'),".tmp");
     for(int tr=0;tr<3&&!stopped(p);tr++){
-        FILE *f=fopen(part,"wb");if(!f)return -1;
-        if(buffer)setvbuf(f,buffer,_IOFBF,128*1024);
-        sink_t s={.p=p,.f=f};
+        int packed=p->plan->grouped==2;
+        FILE *f=packed?NULL:fopen(part,"wb");if(!packed&&!f)return -1;
+        if(f&&buffer)setvbuf(f,buffer,_IOFBF,128*1024);
+        sink_t s={.p=p,.f=f,.memory=packed?(unsigned char*)buffer:NULL};
+        if(packed)snprintf(s.spill,sizeof s.spill,"%s/%05d.tmp",p->dir,idx);
         curl_easy_reset(curl);pb_curl_prepare(curl);
         curl_easy_setopt(curl,CURLOPT_URL,p->plan->urls[idx]);
         curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"http,https");
@@ -269,15 +313,25 @@ static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
         long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
         curl_off_t expected=-1;curl_easy_getinfo(curl,CURLINFO_CONTENT_LENGTH_DOWNLOAD_T,&expected);
         curl_easy_reset(curl);curl_slist_free_all(headers);
-        int ok=fflush(f)==0&&!ferror(f);
+        f=s.f;
+        int ok=!f||(!fflush(f)&&!ferror(f));
         int good=rc==CURLE_OK&&status==200&&ok&&!stopped(p)&&s.bytes&&(expected<0||expected==s.bytes);
         int invalid=good&&!valid_header(s.header,s.bytes<sizeof s.header?s.bytes:sizeof s.header,s.bytes,p->plan->kind[idx]);
         struct stat st;
-        if(good&&(fstat(fileno(f),&st)||st.st_size!=s.bytes))good=0;
-        if(fclose(f))good=0;
-        if(good&&!invalid&&!stopped(p)&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
+        if(good&&f&&(fstat(fileno(f),&st)||st.st_size!=s.bytes))good=0;
+        if(packed){
+            int attempted=good&&!invalid&&!stopped(p);
+            int committed=attempted&&!submit_pack(p,idx,&s);
+            if(f){fclose(f);remove(s.spill);}
+            if(committed){p->sizes[idx]=s.bytes;return 0;}
+            if(attempted){__atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);return -1;}
+        }else{
+            if(fclose(f))good=0;
+            if(good&&!invalid&&!stopped(p)&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
+            remove(part);
+        }
         __atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);
-        remove(part);
+
         if(stopped(p))return -2;
         if(invalid)return UNSUPPORTED;
         if(status==401||status==403||status==404)break;
@@ -290,7 +344,7 @@ static void fetch_worker(void *arg)
     pool_t *p=arg;
     CURL *c=curl_easy_init();
     if(!c){__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);return;}
-    char *buffer=malloc(128*1024);
+    char *buffer=malloc(p->plan->grouped==2?PACK_MEMORY:128*1024);
     while(!stopped(p)){
         LightLock_Lock(&p->lock);
         int i=p->next++;
@@ -361,11 +415,12 @@ static void hash_resource(mbedtls_sha256_context *ctx,const char *url,const sour
 out:
     curl_free(host);curl_free(path);curl_free(query);curl_free(port);curl_url_cleanup(u);
 }
-typedef struct {FILE *file;int mismatch;unsigned bytes;} compare_t;
+typedef struct {FILE *file;int mismatch;unsigned bytes,limit;} compare_t;
 static size_t compare_write(char *data,size_t sz,size_t count,void *arg)
 {
     compare_t *c=arg;size_t n=sz*count,off=0;
     unsigned char buf[4096];
+    if(c->limit&&n>c->limit-c->bytes){c->mismatch=1;return 0;}
     while(off<n){
         size_t k=n-off<sizeof buf?n-off:sizeof buf;
         if(fread(buf,1,k,c->file)!=k||memcmp(buf,data+off,k)){
@@ -379,10 +434,12 @@ static size_t compare_write(char *data,size_t sz,size_t count,void *arg)
 static int verify_resource(pool_t *p,int i)
 {
     char path[192],origin[180];
-    resource_path(p->plan,p->dir,i,path,sizeof path);
+    int packed=p->plan->grouped==2;
+    if(packed)snprintf(path,sizeof path,"%s/%s.ts",p->dir,i<(int)p->pack.video_end?"video":"audio");
+    else resource_path(p->plan,p->dir,i,path,sizeof path);
     FILE *f=fopen(path,"rb");CURL *c=curl_easy_init();
-    if(!f||!c){if(f)fclose(f);if(c)curl_easy_cleanup(c);return -1;}
-    compare_t cmp={.file=f};
+    if(!f||!c||(packed&&fseek(f,p->pack.entry[i].offset,SEEK_SET))){if(f)fclose(f);if(c)curl_easy_cleanup(c);return -1;}
+    compare_t cmp={.file=f,.limit=packed?p->sizes[i]:0};
     pb_curl_prepare(c);
     curl_easy_setopt(c,CURLOPT_URL,p->plan->urls[i]);
     curl_easy_setopt(c,CURLOPT_PROTOCOLS_STR,"http,https");
@@ -404,7 +461,7 @@ static int verify_resource(pool_t *p,int i)
     }
     CURLcode rc=curl_easy_perform(c);long status=0;
     curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);
-    int end=fgetc(f);
+    int end=packed?(cmp.bytes==cmp.limit?EOF:0):fgetc(f);
     fclose(f);curl_easy_cleanup(c);curl_slist_free_all(headers);
     if(cancelled(p->job))return -1;
     if(status==200&&cmp.mismatch)return 0;
@@ -499,15 +556,20 @@ int download_hls(download_job *j,const source_t *source)
     hrc|=mbedtls_sha256_finish_ret(&ctx,hash);mbedtls_sha256_free(&ctx);
     if(hrc)goto out;
     for(int i=0;i<32;i++)snprintf(raw+i*2,3,"%02x",hash[i]);
-    /* Preserve an older flat partial download and its playlist identity.
-     * Newly created episodes use small directories to bound FAT lookups. */
+    /* Preserve existing flat/grouped partials. New unencrypted TS
+     * episodes use a packed journal and local HLS byte ranges. */
     char marker[192];
     struct stat st_layout;
     snprintf(marker,sizeof marker,"%s/manifest",p.dir);
-    plan.grouped=stat(marker,&st_layout)!=0;
-    if (!plan.grouped) {
+    int fresh=stat(marker,&st_layout)!=0;
+    snprintf(marker,sizeof marker,"%s/pack.idx",p.dir);
+    int haspack=!stat(marker,&st_layout);
+    int canpack=!strstr(video,"#EXT-X-MAP")&&!strstr(video,".aac")&&
+        (!audio||(!strstr(audio,"#EXT-X-MAP")&&!strstr(audio,".aac")));
+    plan.grouped=haspack|| (fresh&&canpack)?2:fresh?1:0;
+    if(!plan.grouped){
         snprintf(marker,sizeof marker,"%s/g000",p.dir);
-        plan.grouped=!stat(marker,&st_layout) && S_ISDIR(st_layout.st_mode);
+        plan.grouped=!stat(marker,&st_layout)&&S_ISDIR(st_layout.st_mode);
     }
     if(parse_plan(&plan,vu,video,p.dir,0))goto out;
     int video_end=plan.n;
@@ -516,9 +578,12 @@ int download_hls(download_job *j,const source_t *source)
         if(parse_plan(&plan,au,audio,p.dir,1))goto out;
         aloc=plan.local;plan.local=NULL;plan.len=plan.alloc=0;
     }
-    app_log("download: resumable %s HLS, %d resources",audio?"split":"muxed",plan.n);
+    if(plan.grouped==2){
+        for(int i=0;i<plan.n;i++)if(plan.kind[i]!=MEDIA_TS){plan.grouped=0;break;}
+    }
+    app_log("download: resumable %s HLS, %d resources (%s)",audio?"split":"muxed",plan.n,plan.grouped==2?"packed":"files");
     mbedtls_sha256_init(&ctx);mbedtls_sha256_starts_ret(&ctx,0);
-    hash_text(&ctx,"ANI3DS-DL4");hash_text(&ctx,source->provider);
+    hash_text(&ctx,plan.grouped==2?"ANI3DS-DL5":"ANI3DS-DL4");hash_text(&ctx,source->provider);
     hash_text(&ctx,vloc);hash_text(&ctx,aloc?aloc:"");
     for(int i=0;i<plan.n;i++)hash_resource(&ctx,plan.urls[i],source);
     mbedtls_sha256_finish_ret(&ctx,hash);mbedtls_sha256_free(&ctx);
@@ -534,7 +599,13 @@ int download_hls(download_job *j,const source_t *source)
     int reset=strcmp(digest,old)!=0;
     p.sizes=calloc(plan.n,sizeof *p.sizes);
     if(!p.sizes){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
-    if(!reset&&resume_scan(&p,digest))goto out;
+    if(!reset&&plan.grouped==2){
+        if(pack_open(&p.pack,p.dir,digest,plan.n,video_end,0,1)){
+            snprintf(j->error,sizeof j->error,"Packed resume index unreadable");goto out;
+        }
+        for(int i=0;i<plan.n;i++)p.sizes[i]=p.pack.entry[i].size;
+        app_log("download: packed journal recovered %lu resources",(unsigned long)p.pack.count);
+    }else if(!reset&&resume_scan(&p,digest))goto out;
     if(!reset&&strcmp(raw,oldraw)){
         int checked=0;
         int verified=verify_cached_track(&p,0,video_end,&checked);
@@ -544,6 +615,7 @@ int download_hls(download_job *j,const source_t *source)
         app_log("download: renewed URLs, %d cached samples checked (%s)",checked,reset?"changed":"matched");
     }
     if(reset){
+        pack_close(&p.pack);
         memset(p.sizes,0,plan.n*sizeof *p.sizes);
         app_log("download: new or changed segment manifest");
         download_remove_cache(&j->entry);
@@ -552,7 +624,7 @@ int download_hls(download_job *j,const source_t *source)
             snprintf(j->error,sizeof j->error,"Cannot reset HLS manifest");goto out;
         }
     }
-    if (plan.grouped) {
+    if (plan.grouped==1) {
         for (int i=0;i<plan.n;i+=DOWNLOAD_GROUP) {
             if (cancelled(j)) goto out;
             snprintf(marker,sizeof marker,"%s/g%03d",p.dir,i/DOWNLOAD_GROUP);
@@ -560,6 +632,9 @@ int download_hls(download_job *j,const source_t *source)
                 snprintf(j->error,sizeof j->error,"Cannot create segment directory");goto out;
             }
         }
+    }
+    if(plan.grouped==2&&reset&&pack_open(&p.pack,p.dir,digest,plan.n,video_end,1,1)){
+        snprintf(j->error,sizeof j->error,"Cannot create packed download");goto out;
     }
     snprintf(manifest_text,sizeof manifest_text,"%s\n%s",digest,raw);
     if(reset||strcmp(raw,oldraw)){
@@ -579,6 +654,13 @@ int download_hls(download_job *j,const source_t *source)
     app_log("download: cached %d/%d segments (%u bytes)",p.done,plan.n,total);
     int n=j->parallel<1?1:j->parallel>9?9:j->parallel;
     if(n>plan.n-p.done)n=plan.n-p.done;
+    if(plan.grouped==2){
+        LightLock_Init(&p.submit_lock);
+        LightEvent_Init(&p.writer_ready,RESET_ONESHOT);
+        LightEvent_Init(&p.writer_done,RESET_ONESHOT);
+        p.writer=threadCreate(packed_writer,&p,64*1024,0x33,-2,false);
+        if(!p.writer){snprintf(j->error,sizeof j->error,"Cannot start SD writer");goto out;}
+    }
     u64 transfer_start=osGetTime();
     Thread th[9];int count=0;bool new3ds=false;
     APT_CheckNew3DS(&new3ds);
@@ -590,14 +672,30 @@ int download_hls(download_job *j,const source_t *source)
     }
     if(!count&&p.done<plan.n)fetch_worker(&p);
     for(int i=0;i<count;i++){threadJoin(th[i],U64_MAX);threadFree(th[i]);}
-    save_resume(&p,digest);
+    if(p.writer){
+        p.writer_stop=1;LightEvent_Signal(&p.writer_ready);
+        threadJoin(p.writer,U64_MAX);threadFree(p.writer);p.writer=NULL;
+        int bad=p.pack.bad;
+        for(int i=0;i<2;i++)if(p.pack.media[i]){
+            if(fclose(p.pack.media[i]))bad=1;
+            p.pack.media[i]=NULL;
+        }
+        if(p.pack.index){if(fclose(p.pack.index))bad=1;p.pack.index=NULL;}
+        if(bad){p.failed=1;snprintf(p.error,sizeof p.error,"Packed SD write failed");}
+    }else save_resume(&p,digest);
     app_log("download: %d resources, %u new bytes in %lums", p.done,
         __atomic_load_n(&j->bytes_live,__ATOMIC_ACQUIRE)-total,(unsigned long)(osGetTime()-transfer_start));
     if(p.unsupported&&!cancelled(j)){ret=UNSUPPORTED;goto out;}
     if(!cancelled(j)&&!p.failed&&p.done==plan.n){
         int height=0;
         char path[192];snprintf(path,sizeof path,"%s/index.m3u8",p.dir);
-        if(!write_index(&p,vloc,aloc)&&!write_files(&p)){
+        if(plan.grouped==2){
+            char *v=pack_playlist(&p.pack,p.dir,vloc,0,video_end);
+            char *a=aloc?pack_playlist(&p.pack,p.dir,aloc,video_end,plan.n):NULL;
+            if(!v||(aloc&&!a)){free(v);free(a);snprintf(j->error,sizeof j->error,"Cannot build packed playlist");goto out;}
+            free(vloc);free(aloc);vloc=v;aloc=a;
+        }
+        if(!write_index(&p,vloc,aloc)&&(plan.grouped==2?pack_complete(p.dir,plan.n,p.pack.total):!write_files(&p))){
             if(vp_probe_local_video(path,j->maxq,&height)){
                 ret=UNSUPPORTED;goto out;
             }
@@ -612,6 +710,7 @@ unavailable:
     ret=-1;
     snprintf(j->error,sizeof j->error,"Playlist unavailable. Retry to resume");
 out:
+    pack_close(&p.pack);
     free(p.sizes);
     /* Once the metadata has been published, a simultaneous pause must
      * not make the caller unlink subtitles from the completed episode. */

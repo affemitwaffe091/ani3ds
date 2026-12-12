@@ -12,7 +12,7 @@
 typedef struct {
     char key[17], id[96], al[16], title[200], ep[16], mode[8], lang[32];
     int height;
-    int segments, grouped;
+    int segments, grouped; /* 0 flat, 1 grouped, 2 packed TS (DL5) */
     uint64_t bytes;
 } download_entry;
 typedef struct {

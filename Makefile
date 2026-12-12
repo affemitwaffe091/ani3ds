@@ -18,7 +18,7 @@ LDFLAGS   := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,--wrap=mbedtls_s
              -L$(DEVKITPRO)/portlibs/3ds/lib -L$(DEVKITPRO)/libctru/lib
 LIBS      := -L$(FFMPEG)/lib -lavformat -lavcodec -lswresample -lavutil -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lturbojpeg -lpng16 -lz -lcitro2d -lcitro3d -lctru -lm
 
-SRC       := src/main3ds.c src/tls_check.c src/gui.c src/gx.c src/img.c src/net.c src/js.c src/scrape.c src/subs.c src/overlay.c src/letter.c src/panel.c src/aniskip.c src/download.c src/download_power.c src/download_hls.c src/download_store.c vp/vp.c vp/vp_net.c
+SRC       := src/main3ds.c src/tls_check.c src/gui.c src/gx.c src/img.c src/net.c src/js.c src/scrape.c src/subs.c src/overlay.c src/letter.c src/panel.c src/aniskip.c src/download.c src/download_power.c src/download_hls.c src/download_pack.c src/download_store.c vp/vp.c vp/vp_net.c
 OBJ       := $(patsubst %.c,$(OUT)/%.o,$(notdir $(SRC)))
 vpath %.c src vp
 
@@ -49,6 +49,8 @@ $(OUT)/ani3ds.cia: $(OUT)/ani3ds.elf $(OUT)/ani3ds.smdh $(OUT)/ani3ds.bnr $(OUT)
 
 linux-test:
 	@mkdir -p $(OUT)
+	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-pack-test test/test_download_pack.c src/download_pack.c -lz
+	$(OUT)/download-pack-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-index-test test/test_download_index.c -lz
 	$(OUT)/download-index-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-rate-test test/test_download_rate.c
@@ -57,7 +59,7 @@ linux-test:
 	$(OUT)/download-power-test
 	gcc -O1 -g -Wall -Wextra -Wno-unused-parameter -Isrc -o $(OUT)/update-test test/test_update.c src/net.c -lcurl -lpthread
 	$(OUT)/update-test
-	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c src/aniskip.c src/js.c -lm
+	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c src/download_pack.c src/aniskip.c src/js.c -lm -lz
 	$(OUT)/download-store-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/aniskip-test test/test_aniskip.c src/aniskip.c src/js.c -lm
 	$(OUT)/aniskip-test
