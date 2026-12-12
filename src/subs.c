@@ -1,4 +1,4 @@
-/* WebVTT / SRT cues -> plain text in code page 437 (libctru's console font) */
+/* Keep subtitles in UTF-8. Only classic menu text is converted to CP437. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,9 +54,10 @@ static unsigned char to437(unsigned cp)
 }
 
 /* strip <tags> and {\an8}-style overrides, decode entities + UTF-8 */
-static char *clean_text(const char *s, size_t n)
+static char *clean_text(const char *s, size_t n, int console)
 {
-    char *o = malloc(n * 3 + 1);
+    char *o = malloc(n + 1);
+    if (!o) return NULL;
     size_t w = 0;
     for (size_t i = 0; i < n;) {
         unsigned char c = s[i];
@@ -70,6 +71,11 @@ static char *clean_text(const char *s, size_t n)
                 if (i + L <= n && !strncmp(s + i, m[k].e, L)) { o[w++] = m[k].r; i += L; hit = 1; break; }
             }
             if (hit) continue;
+        }
+        if (!console) {
+            if (c != '\r') o[w++] = c == '\t' ? ' ' : c;
+            i++;
+            continue;
         }
         unsigned cp = c;
         int extra = 0;
@@ -97,15 +103,23 @@ static int cmp_cue(const void *a, const void *b)
 
 void text_437(char *s)
 {
-    char *t = clean_text(s, strlen(s));
+    char *t = clean_text(s, strlen(s), 1);
+    if (!t) return;
     strcpy(s, t);   /* never longer: every code point shrinks to one byte ("..." is 3 for 3) */
     free(t);
 }
 
 static void push(subs_t *s, int *cap, double a, double b, char *txt)
 {
+    if (!txt) return;
     if (!txt[0]) { free(txt); return; }
-    if (s->n == *cap) { *cap *= 2; s->c = realloc(s->c, *cap * sizeof *s->c); }
+    if (s->n == *cap) {
+        if (*cap > 65536) { free(txt); return; }
+        cue_t *more = realloc(s->c, 2 * *cap * sizeof *s->c);
+        if (!more) { free(txt); return; }
+        s->c = more;
+        *cap *= 2;
+    }
     s->c[s->n].a = a;
     s->c[s->n].b = b;
     s->c[s->n].text = txt;
@@ -122,6 +136,7 @@ static void merge_same(subs_t *s)
             if (strcmp(p->text, s->c[i].text) && strlen(p->text) + strlen(s->c[i].text) < 400) {
                 size_t la = strlen(p->text), lb = strlen(s->c[i].text);
                 char *j = malloc(la + lb + 2);
+                if (!j) { free(s->c[i].text); continue; }
                 memcpy(j, p->text, la);
                 j[la] = '\n';
                 memcpy(j + la + 1, s->c[i].text, lb + 1);
@@ -153,6 +168,7 @@ static int parse_ass(subs_t *s, const char *t)
 {
     int cap = 256;
     s->c = calloc(cap, sizeof *s->c);
+    if (!s->c) return 0;
     int f_start = 1, f_end = 2, f_style = 3, nf = 10;
     const char *ev = strstr(t, "[Events]");
     const char *fm = ev ? strstr(ev, "\nFormat:") : NULL;
@@ -187,7 +203,7 @@ static int parse_ass(subs_t *s, const char *t)
             fl[i] = c - p;
             p = c + 1;
         }
-        if (i < nf - 1) continue;
+        if (i < nf - 1 || i <= f_start || i <= f_end || i <= f_style) continue;
         const char *tx = p;
         size_t tl = le - p;
         double a, b;
@@ -196,6 +212,7 @@ static int parse_ass(subs_t *s, const char *t)
         if (ci_has(tx, tl, "\\pos(") || ci_has(tx, tl, "\\move(") || ci_has(tx, tl, "\\clip(")) continue;
         /* \N line breaks, \h hard spaces, {...} override blocks; drawings ({\p1}) dropped whole */
         char *buf = malloc(tl + 1);
+        if (!buf) continue;
         size_t w = 0;
         int drawing = 0;
         for (size_t k = 0; k < tl; k++) {
@@ -212,7 +229,7 @@ static int parse_ass(subs_t *s, const char *t)
             buf[w++] = tx[k];
         }
         buf[w] = 0;
-        if (!drawing) push(s, &cap, a, b, clean_text(buf, w));
+        if (!drawing) push(s, &cap, a, b, clean_text(buf, w, 0));
         free(buf);
     }
     qsort(s->c, s->n, sizeof *s->c, cmp_cue);
@@ -226,6 +243,7 @@ int subs_parse(subs_t *s, const char *vtt)
     if (strstr(vtt, "[Events]") && strstr(vtt, "Dialogue:")) return parse_ass(s, vtt);
     int cap = 256;
     s->c = calloc(cap, sizeof *s->c);
+    if (!s->c) return 0;
     const char *p = vtt;
     while ((p = strstr(p, "-->"))) {
         /* start time is at the beginning of this line */
@@ -251,10 +269,7 @@ int subs_parse(subs_t *s, const char *vtt)
             te = nl ? nl + 1 : ln + strlen(ln);
             if (!nl) break;
         }
-        if (s->n == cap) { cap *= 2; s->c = realloc(s->c, cap * sizeof *s->c); }
-        char *txt = clean_text(t, te - t);
-        if (txt[0]) { s->c[s->n].a = a; s->c[s->n].b = b; s->c[s->n].text = txt; s->n++; }
-        else free(txt);
+        push(s, &cap, a, b, clean_text(t, te - t, 0));
         p = te;
     }
     qsort(s->c, s->n, sizeof *s->c, cmp_cue);

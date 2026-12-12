@@ -23,6 +23,8 @@ char *net_get2_final_on(CURL *worker, const char *url, const char *referer, cons
         return NULL;
     }
     const char *master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"avc1.42E01E\",RESOLUTION=854x480\nstream.m3u8\n";
+    if (strstr(url, "small")) master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360\nsmall.m3u8\n";
+    if (strstr(url, "hdonly")) master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nhd.m3u8\n";
     *status = 200;
     *len = strlen(master);
     snprintf(final_url, final_cap, "https://working.example/master.m3u8");
@@ -85,6 +87,24 @@ int main(void)
     assert(ani_pick(mirrors, 2, 720, err, sizeof err) == 1);
     assert(requests == before + 2);
     ani_sources_free(mirrors, 2);
+    source_t *low = calloc(3, sizeof *low);
+    assert(low);
+    for (int i = 0; i < 3; i++) {
+        low[i].hls = 1;
+        strcpy(low[i].provider, "same");
+        strcpy(low[i].track, "sub");
+    }
+    strcpy(low[0].url, "https://example.test/hdonly");
+    strcpy(low[1].url, "https://example.test/sd");
+    strcpy(low[2].url, "https://example.test/small");
+    assert(ani_pick(low, 3, 360, err, sizeof err) == 2 && low[2].height == 360);
+    low[2].height = -3;
+    before = requests;
+    assert(ani_pick(low, 3, 360, err, sizeof err) == 1 && low[1].height == 480);
+    assert(low[1].master && requests == before);
+    low[1].height = -3;
+    assert(ani_pick(low, 3, 360, err, sizeof err) == -1);
+    ani_sources_free(low, 3);
     curl_global_cleanup();
     puts("source fallback, mirror reuse and subtitle selection: PASS");
     return 0;

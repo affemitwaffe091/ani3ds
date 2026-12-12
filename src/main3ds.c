@@ -23,6 +23,8 @@
 #include "overlay.h"
 #include "vp.h"
 #include "app.h"
+#include "quality.h"
+#include "panel.h"
 
 /* libctru's default main stack is 32 KB; ffmpeg's stream probing decodes
  * H.264 on this thread and needs much more (crashed in ff_h264 at 0.1) */
@@ -204,7 +206,7 @@ static void apply_setting(int id, int during_playback)
     switch (id) {
     case S_MODE: strcpy(g_mode, strcmp(g_mode, "sub") ? "sub" : "dub"); break;
     case S_SUBS: g_subs_on = !g_subs_on; break;
-    case S_MAXQ: g_maxq = g_maxq == 480 ? 720 : 480; break;
+    case S_MAXQ: g_maxq = quality_step(g_maxq, 1); break;
     case S_WIDE: g_wide = !g_wide; break;
     case S_SCREEN: g_bot_off = !g_bot_off; bottom_light(!g_bot_off); return;
     case S_SUBSIZE: g_subsize = 100; overlay_set_size(100); break;   /* the "reset" button */
@@ -244,7 +246,10 @@ static void draw_slots(const slot_t *v, int n)
         switch (v[i].id) {
         case S_MODE: a = "sub"; b = "dub"; first = !strcmp(g_mode, "sub"); break;
         case S_SUBS: a = "on"; b = "off"; first = g_subs_on; break;
-        case S_MAXQ: a = "480p"; b = "720p"; first = g_maxq == 480; break;
+        case S_MAXQ:
+            printf("\x1b[%d;1H\x1b[2K  %-14s\x1b[30;47m %dp \x1b[0m  tap to cycle", v[i].row + 1, name[S_MAXQ], g_maxq);
+            g_hit_row[S_MAXQ] = (setc.windowY - 1) + (setc.cursorY - 1);
+            continue;
         case S_WIDE: a = "400 px"; b = "800 px"; first = !g_wide; break;
         default: a = "on"; b = "off"; first = !g_bot_off; break;
         }
@@ -355,8 +360,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\n",
-            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug);
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\n",
+            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position());
     fclose(f);
 }
 
@@ -375,8 +380,9 @@ static void load_config(void)
             if (l[8] && strspn(l + 8, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == strlen(l + 8))
                 snprintf(g_sub_lang, sizeof g_sub_lang, "%s", l + 8);
         }
-        if (!strncmp(l, "maxq=", 5)) g_maxq = atoi(l + 5) >= 720 ? 720 : 480;
+        if (!strncmp(l, "maxq=", 5)) g_maxq = quality_load(atoi(l + 5));
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
+        if (!strncmp(l, "subpos=", 7)) overlay_set_position(atoi(l + 7));
         if (!strncmp(l, "subsize=", 8)) { overlay_set_size(atoi(l + 8)); g_subsize = overlay_size(); }
         if (!strncmp(l, "ui=text", 7)) g_ui_text = 1;
         if (!strncmp(l, "ui=gui", 6)) g_ui_text = 0;
@@ -764,6 +770,7 @@ static void vp_status_cb(const char *title, const vp_state *st)
             osGetTime() - g_last_checkpoint > 30000) checkpoint(g_pos, 0);
     }
     if (g_bot_off) return;
+    if (g_gui) { panel_draw(st); return; }
     consoleSelect(&bot);
     if (g_lastlog_new) {
         g_lastlog_new = 0;
@@ -795,6 +802,7 @@ static void vp_status_cb(const char *title, const vp_state *st)
 static void vp_log_cb(const char *l)
 {
     log_put(l);
+    if (g_gui) return;
     snprintf(g_lastlog, sizeof g_lastlog, "%.118s", l);
     g_lastlog_new = 1;
 }
@@ -813,8 +821,35 @@ static void vp_overlay_cb(u16 *fb, double pts)
     overlay_draw(fb, sub_text(pts));
 }
 
-static void vp_tick_cb(u32 k, double pts)
+static u32 vp_tick_cb(u32 k, double *seek, int *refresh)
 {
+    if (g_gui) {
+        switch (panel_input(k, seek, refresh)) {
+        case PANEL_WAKE: if (g_bot_off) apply_setting(S_SCREEN, 1); return k & ~KEY_SELECT;
+        case PANEL_STOP: k |= KEY_B; break;
+        case PANEL_BACK: k |= KEY_LEFT; break;
+        case PANEL_PAUSE: k |= KEY_A; break;
+        case PANEL_FORWARD: k |= KEY_RIGHT; break;
+        case PANEL_NEXT: k |= KEY_X; break;
+        case PANEL_SUBS: k |= KEY_Y; break;
+        case PANEL_POSITION:
+            overlay_set_position((overlay_position() + 1) % 3);
+            playback_config_dirty = 1;
+            break;
+        case PANEL_SMALLER: k |= KEY_DDOWN; break;
+        case PANEL_LARGER: k |= KEY_DUP; break;
+        case PANEL_RESET: apply_setting(S_SUBSIZE, 1); break;
+        case PANEL_QUIETER: k |= KEY_ZL; break;
+        case PANEL_LOUDER: k |= KEY_ZR; break;
+        case PANEL_VOLUME: vp_gain = 100; playback_config_dirty = 1; break;
+        case PANEL_WIDTH:
+            apply_setting(S_WIDE, 1);
+            g_reopen = 1;
+            vp_quit_req = 1;
+            break;
+        case PANEL_NONE: break;
+        }
+    }
     if (k & KEY_Y) { g_subs_on = !g_subs_on; playback_config_dirty = 1; }
     if (k & (KEY_DUP | KEY_DDOWN)) {   /* subtitle size in 25 % steps */
         overlay_set_size(g_subsize + (k & KEY_DUP ? 25 : -25));
@@ -834,11 +869,13 @@ static void vp_tick_cb(u32 k, double pts)
     }
     if (k & KEY_X) { g_next_req = 1; vp_quit_req = 1; }
     if (k & KEY_SELECT) apply_setting(S_SCREEN, 1);
-    if (k & KEY_TOUCH) {
+    if (!g_gui && (k & KEY_TOUCH)) {
+        if (g_bot_off) { apply_setting(S_SCREEN, 1); return k; }
         int id = touched_slot(play_slots, NSLOTS(play_slots));
         if (id >= 0) apply_setting(id, 1);
         if (id == S_WIDE) { g_reopen = 1; vp_quit_req = 1; }   /* reopened at the same spot */
     }
+    return k;
 }
 
 static const u8 *vp_submask_cb(double pts, int *rows, int *changed)
@@ -869,19 +906,14 @@ static void play_header(const episode_t *e)
     consoleSelect(&top);
 }
 
-/* graphical interface -> player: the classic status console on the bottom screen */
+/* Keep the playback panel independent of the top-screen GPU target. */
 static void video_screens(const episode_t *e)
 {
     gui_suspend();
-    consoleInit(GFX_BOTTOM, &bot);
-    consoleInit(GFX_BOTTOM, &setc);
-    consoleSetWindow(&bot, 1, 1, 40, SET_Y);
-    consoleSetWindow(&setc, 1, SET_Y + 1, 40, 30 - SET_Y);
-    for (int i = 0; i < S_COUNT; i++) g_hit_row[i] = -9;
-    consoleSelect(&bot);
-    printf("\x1b[36;1mani3ds " VERSION "\x1b[0m  \x1b[33m%s\x1b[0m  subs \x1b[33m%s\x1b[0m  max \x1b[33m%dp\x1b[0m\n", g_mode, g_subs_on ? "on" : "off", g_maxq);
-    printf("\x1b[2m---------------------------------------\x1b[0m\n");
-    play_header(e);
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    gfxScreenSwapBuffers(GFX_BOTTOM, false);
+    panel_open(e->num);
 }
 
 /* resolve + play episode index ei; returns 0 played, 1 next requested/finished, <0 error */
@@ -977,7 +1009,7 @@ int play_episode(int ei, char *msg, size_t msglen)
             g_reopen = 0;
             vp_wide = g_wide;
             vp_set_ui(&g_ui);
-            vp_max_h = g_maxq;
+            vp_max_h = g_maxq == 360 && s->height > 360 ? 480 : g_maxq;
             vp_master_text = s->master;
             vp_master_url = s->final_url[0] ? s->final_url : s->url;
             snprintf(vp_origin, sizeof vp_origin, "%s", s->origin);
@@ -1130,14 +1162,15 @@ static void show_screen(const anime_t *a)
         present();
         return;
     }
-    /* start on the episode after the last one watched */
+    /* Prefer an unfinished episode over the following one. */
     int sel = 0;
     const char *last = history_ep(&g_show);
-    if (last) for (int i = 0; i < g_neps; i++) if (!strcmp(g_eps[i].num, last)) { sel = i + 1 < g_neps ? i + 1 : i; break; }
+    int hi = hist_find(&g_show);
+    if (last) for (int i = 0; i < g_neps; i++) if (!strcmp(g_eps[i].num, last)) { sel = hi >= 0 && g_hist[hi].pos > 3 ? i : i + 1 < g_neps ? i + 1 : i; break; }
     for (;;) {
         char title[260];
         snprintf(title, sizeof title, "%s  (%d eps)", g_show.title, g_neps);
-        draw_list(title, g_neps, sel, ep_row, last ? "\x1b[2mcursor starts after your last watched episode\x1b[0m" : NULL);
+        draw_list(title, g_neps, sel, ep_row, last ? "\x1b[2mA resumes an unfinished episode\x1b[0m" : NULL);
         bottom_help("A play   B back\nUp/Down move, Left/Right page\nL/R jump 100 episodes\n");
         u32 k = list_nav(&sel, g_neps, wait_keys());
         if (k & (KEY_B | KEY_START)) return;

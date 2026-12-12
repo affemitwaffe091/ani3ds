@@ -69,6 +69,7 @@ typedef struct {
     int height;          /* set by ani_pick: 0 not checked, >0 best fitting variant, -1 none fits, -2 failed;
                           * the caller sets -3 when playback failed, so the next ani_pick skips it */
     int width;
+    int fallback_height; /* known <=480p variant when no 360p option fits */
 } source_t;
 
 /* the site's home page */

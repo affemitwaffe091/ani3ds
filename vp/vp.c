@@ -1444,7 +1444,7 @@ static int gpu_draw(vp_ctx *c, int slot, double pts)
         if (m && rows > 0) {
             Tex3DS_SubTexture st = { 400, (u16)rows, 0, 1.0f, 400.0f / 512, 1.0f - rows / 128.0f };
             C2D_Image img = { &c->stex, &st };
-            C2D_DrawImageAt(img, 0, TOP_H - 4 - rows, 0.6f, NULL, 1, 1);
+            C2D_DrawImageAt(img, 0, overlay_y(rows), 0.6f, NULL, 1, 1);
         }
     }
     C3D_FrameEnd(0);
@@ -1884,7 +1884,11 @@ int vp_play(const char *url, const char *referer, const char *title, char *err, 
             k = 0;
             if (!paused) k = KEY_A;
         }
-        if (g_ui && g_ui->tick && !lid_closed) g_ui->tick(k, shown_pts);
+        double touch_seek = -1;
+        int refresh = 0;
+        if (g_ui && g_ui->tick && !lid_closed) k = g_ui->tick(k, &touch_seek, &refresh);
+        if (refresh || (k & (KEY_A | KEY_SELECT | KEY_Y | KEY_ZL | KEY_ZR | KEY_DUP | KEY_DDOWN)))
+            last_status = 0;
         if ((k & KEY_B) || vp_quit_req) break;
         if (k & KEY_A) {
             paused = !paused;
@@ -1924,6 +1928,11 @@ int vp_play(const char *url, const char *referer, const char *title, char *err, 
             if (m >= 0) { seek_tgt = m * 60.0; skip_sum = 0; skip_t = 0; }
             else if (c->ndsp_ok) ndspChnSetPaused(AUD_CH, paused || !started || sync_hold);
             last_status = 0;
+        }
+        if (touch_seek >= 0 && duration > 1 && isfinite(touch_seek)) {
+            seek_tgt = touch_seek;
+            skip_sum = 0;
+            skip_t = 0;
         }
         if (seek_tgt > -1e8) {
             if (seek_tgt > duration - 1) seek_tgt = duration - 1;

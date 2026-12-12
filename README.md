@@ -12,7 +12,7 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 - 800 px mode (Settings: Top screen) applies to the interface too: twice the detail across, the same layout
 - **Search** with the system keyboard, results as a cover grid; like on the site, more results load as you scroll down (24 per page)
 - **Anime page**: header with details, synopsis or the selected episode (still picture, title, length, air date, filler, description), episode grid (last watched marked, fillers in orange, ranges of 100 for long shows), sub/dub switch, play button
-- After an episode you are back on its page with the next one selected
+- Stopping a video selects the unfinished episode and shows its saved time. Finishing an episode selects the next one.
 - **History** tab (remove entries) and **Settings** tab (everything from the classic touch settings, plus cover pictures on/off and the interface)
 - Touch: tap to select, tap again to open, drag to scroll; or buttons only
 - Lightweight: pages load in the background while the screens stay usable; pictures are fetched in the size they are shown (AniList's small covers, about 10 KB each) and decoded on the New 3DS's extra core; before a video plays all of it is freed, so the player has the same video memory as before
@@ -20,20 +20,30 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 ## Features
 - Search, episode lists, watch history ("continue")
-- Sub / dub, subtitles (VTT/SRT/ASS) drawn on the video, size adjustable from 75 to 200 % (smoothed when enlarged)
-- HLS streaming up to 720p (pick 480p or 720p as the maximum, cinema-wide 720p like 1690x720 included), also with a separate audio track
+- Sub / dub with UTF-8 subtitles (VTT/SRT/ASS). The shared 3DS font supports different characters by region. Missing glyphs appear as question marks. Subtitle size ranges from 75 to 200%.
+- HLS streaming up to 720p (choose 360p, 480p or 720p, including cinema-wide 720p), also with a separate audio track
 - Clean picture: the GPU scales the video to the screen with smoothing (no line patterns in dark scenes)
 - 720p is shrunk to half size by the hardware decoder and then scaled by the GPU, so even busy 3D CG shows play at full frame rate
 - Picture and sound stay in sync: if the decoder can't keep up, it leaves out single frames that nothing else depends on instead of falling behind
 - Survives short Wi-Fi drops: downloads wait for the connection and resume where they broke off
 - Seeking lands on the keyframe at or just before the target (up to a few seconds early), so the picture starts at once
-- Checks the servers of an episode and plays one that has a stream up to the chosen maximum; if it fails, the next one (continuing at the same spot)
+- Select 360p to prefer a lower bitrate. If no qualifying stream is available, the player can use a listed 480p variant. A source without resolution metadata can still open at its native resolution. The playback panel shows the actual height.
+- If a server fails, the next one can continue at the saved position.
 - Closing the lid pauses playback (buttons are ignored while it is closed); press A to continue after opening. If the console sleeps, playback reopens at the same spot after waking up
 - Uses the free RAM as buffer (about 65 MB: minutes of read-ahead, and jumps back or forward inside it play without downloading again)
 - Settings by touch on the bottom screen: sub/dub, subtitles, max quality, top screen 400 or 800 px wide (default 800), subtitle size reset
 - 800 px mode: the New 3DS wide mode, twice the pixels across
 - Episode menu after playback: next, replay, previous, choose episode
-- Bottom screen: playback status and a frame counter (frames drawn / new pictures / decoded per second)
+- The graphical player shows the battery, source resolution, display frame rate and buffered seconds. The classic player retains its detailed status view.
+
+## Touch player
+
+In the graphical interface, tap the timeline or drag to preview a time. Release to seek once. Playback restarts near a keyframe. The five buttons below the timeline stop playback, skip back 10 seconds, pause or resume, skip forward 10 seconds and play the next episode.
+
+- Tap **CC** to toggle soft subtitles. The adjacent button cycles through **Low**, **Lift** and **Top**. Use **Lift** to clear captions embedded in the video.
+- Tap **−** or **+** to adjust subtitle size and volume. Tap the value to reset it to 100%.
+- Tap **400 px** or **800 px** to change the top screen width and reopen near the same position.
+- Press **SELECT** to switch off the lower screen. The first tap wakes it without activating a control.
 
 ## Controls
 **Graphical interface:** D-pad / Circle Pad move, A open, B back, L / R switch tabs, X search, Y refresh (Home) / remove (History), START exit; touch works everywhere
@@ -92,6 +102,9 @@ The workflow uses the container's Mozilla-based CA certificate bundle instead of
 - `dev/patches/` the scripted edits made during development (history only)
 
 ## Credits
+
+- [Miruro3DS](https://github.com/anon-uk/Miruro3DS) inspired the touch controls, resume display and subtitle improvements.
+- [shrkk/ani3ds](https://github.com/shrkk/ani3ds) inspired the 360p preset and SD fallback.
 - [ani-cli](https://github.com/pystardust/ani-cli) for the scraping flow
 - [FourthTube](https://github.com/erievs/FourthTube) for the MVD setup and RSF
 - [Video player for 3DS](https://github.com/Core-2-Extreme/Video_player_for_3DS) (Core-2-Extreme) for the MVD output handling that makes H.264 with B-frames play smoothly, and the GPU display (full-size decode, scaled by the GPU)

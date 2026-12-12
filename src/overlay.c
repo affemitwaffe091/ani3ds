@@ -1,115 +1,20 @@
-/*
- * Subtitle overlay for the top screen. The top framebuffer is 240x400 stored
- * column-major and rotated: pixel (x, y) lives at fb[x * 240 + 239 - y].
- * Text uses libctru's 8x8 console font (CP437, MSB = leftmost pixel): as is at
- * 100 %, smoothed (Scale2x + box filter, anti-aliased) at 75-200 %, with a 1px
- * black outline. The
- * rendered text is cached as a mask and only rebuilt when the cue or the size
- * changes, so each frame just stamps the mask.
- */
+/* UTF-8 subtitles. Rasterize only when the cue or requested size changes. */
 #include <3ds.h>
 #include <string.h>
 #include "overlay.h"
-
-extern const u8 default_font_bin[];
+#include "letter.h"
 
 #define W 400
 #define H 240
 #define MAXL 4
 #define MAX_PCT 200
-#define MASK_H (MAXL * (8 * MAX_PCT / 100 + 2) + 2)
-#define MAXC 66                    /* chars per line at the smallest size */
+#define MASK_H (MAXL * (LETTER_MAX + 2) + 2)
 
 static u8 g_mask[MASK_H][W];      /* high nibble: text coverage 0-15, low nibble: outline 0-15 */
 static const char *g_cur;          /* cue currently in the mask */
 static int g_rows;                 /* mask height in use */
 static int g_pct = 100;            /* text size in percent of the 8x8 font */
 static int g_force;                /* size changed: rebuild even if the cue is the same */
-
-/* Smooth glyphs for sizes other than 100 %: the 8x8 glyph is blown up to 32x32 with Scale2x
- * twice (rounds the stair steps of diagonals and curves, keeps straight edges sharp), then
- * box-filtered down to the target size, which gives anti-aliased edges. Cached per char. */
-static u32 g_hi[256][32];          /* 32x32 bitmaps, bit 31 = leftmost pixel */
-static u8 g_hi_ok[256];
-
-static void scale2x(const u8 *in, int n, u8 *out)   /* n x n -> 2n x 2n, 0/1 pixels */
-{
-    for (int y = 0; y < n; y++)
-        for (int x = 0; x < n; x++) {
-            int e = in[y * n + x];
-            int up = y > 0 ? in[(y - 1) * n + x] : 0, dn = y < n - 1 ? in[(y + 1) * n + x] : 0;
-            int lf = x > 0 ? in[y * n + x - 1] : 0, rt = x < n - 1 ? in[y * n + x + 1] : 0;
-            int e0 = e, e1 = e, e2 = e, e3 = e;
-            if (up != dn && lf != rt) {
-                if (lf == up) e0 = lf;
-                if (up == rt) e1 = rt;
-                if (lf == dn) e2 = lf;
-                if (dn == rt) e3 = rt;
-            }
-            u8 *o = out + (2 * y) * 2 * n + 2 * x;
-            o[0] = e0; o[1] = e1; o[2 * n] = e2; o[2 * n + 1] = e3;
-        }
-}
-
-static const u32 *glyph_hi(unsigned char ch)
-{
-    if (!g_hi_ok[ch]) {
-        static u8 a[8 * 8], b[16 * 16], c[32 * 32];
-        const u8 *g = default_font_bin + ch * 8;
-        for (int y = 0; y < 8; y++)
-            for (int x = 0; x < 8; x++) a[y * 8 + x] = (g[y] >> (7 - x)) & 1;
-        scale2x(a, 8, b);
-        scale2x(b, 16, c);
-        for (int y = 0; y < 32; y++) {
-            u32 r = 0;
-            for (int x = 0; x < 32; x++) r |= (u32)c[y * 32 + x] << (31 - x);
-            g_hi[ch][y] = r;
-        }
-        g_hi_ok[ch] = 1;
-    }
-    return g_hi[ch];
-}
-
-/* Cache the coverage of repeated glyphs at a size. Resizing should scale
- * each distinct glyph once, even when the current cue wraps across lines. */
-static const u8 *glyph_coverage(unsigned char ch, int gs)
-{
-    enum { MIN_GLYPH = 8 * OVERLAY_MIN_PCT / 100, MAX_GLYPH = 8 * MAX_PCT / 100 };
-    static u8 coverage[MAX_GLYPH - MIN_GLYPH + 1][256][MAX_GLYPH * MAX_GLYPH];
-    static u8 ready[MAX_GLYPH - MIN_GLYPH + 1][256];
-    int size_index = gs - MIN_GLYPH;
-    u8 *glyph = coverage[size_index][ch];
-    if (ready[size_index][ch]) return glyph;
-
-    if (gs == 8) {
-        const u8 *g = default_font_bin + ch * 8;
-        for (int y = 0; y < 8; y++)
-            for (int x = 0; x < 8; x++)
-                glyph[y * 8 + x] = (g[y] & (0x80 >> x)) ? 0xF0 : 0;
-    } else {
-        const u32 *h = glyph_hi(ch);
-        for (int y = 0; y < gs; y++) {
-            int ya = y * 32 / gs, yb = (y + 1) * 32 / gs;
-            for (int x = 0; x < gs; x++) {
-                int xa = x * 32 / gs, xb = (x + 1) * 32 / gs, hits = 0;
-                u32 mask = ((1u << (xb - xa)) - 1) << (32 - xb);
-                for (int yy = ya; yy < yb; yy++) hits += __builtin_popcount(h[yy] & mask);
-                int area = (yb - ya) * (xb - xa);
-                glyph[y * gs + x] = ((hits * 15 + area / 2) / area) << 4;
-            }
-        }
-    }
-    ready[size_index][ch] = 1;
-    return glyph;
-}
-
-static void put_char(int x0, int y0, unsigned char ch, int gs)
-{
-    const u8 *glyph = glyph_coverage(ch, gs);
-    /* build() puts non-overlapping glyph squares fully inside the mask. */
-    for (int y = 0; y < gs; y++)
-        memcpy(g_mask[y0 + y] + x0, glyph + y * gs, gs);
-}
 
 /* outline: the strongest text coverage in the 3x3 neighbourhood, into the low nibble */
 static void outline(int rows)
@@ -129,33 +34,25 @@ static void outline(int rows)
         }
 }
 
-/* word-wrap `text` into at most MAXL lines of maxc chars */
-static int wrap(const char *text, char lines[MAXL][MAXC + 1], int maxc)
+/* Fit by pixel advances. Break on words where possible and never split
+ * a UTF-8 sequence, including in scripts without spaces. */
+static const char *fit_line(const char *p, int size, int *width)
 {
-    int n = 0;
-    const char *p = text;
-    while (*p && n < MAXL) {
-        const char *nl = strchr(p, '\n');
-        size_t seg = nl ? (size_t)(nl - p) : strlen(p);
-        while (seg > 0 && n < MAXL) {
-            size_t take = seg;
-            if (take > (size_t)maxc) {
-                take = maxc;
-                while (take > 0 && p[take] != ' ') take--;
-                if (!take) take = maxc;
-            }
-            size_t L = take;
-            while (L && p[L - 1] == ' ') L--;
-            memcpy(lines[n], p, L);
-            lines[n][L] = 0;
-            if (L) n++;
-            p += take;
-            seg -= take;
-            while (seg && *p == ' ') { p++; seg--; }
+    const char *start = p, *space = NULL;
+    int before = 0;
+    *width = 0;
+    while (*p && *p != '\n') {
+        const char *at = p;
+        unsigned cp = letter_next(&p);
+        if (cp == ' ') { space = at; before = *width; }
+        int advance = letter_get(cp, size)->advance;
+        if (*width + advance > W - 8 && at != start) {
+            if (space && space != start) { *width = before; return space; }
+            return at;
         }
-        p = nl ? nl + 1 : p + seg;
+        *width += advance;
     }
-    return n;
+    return p;
 }
 
 static void build(const char *text)
@@ -164,15 +61,25 @@ static void build(const char *text)
     g_cur = text;
     g_rows = 0;
     if (!text) return;
-    int gs = (8 * g_pct + 50) / 100, lh = gs + 2, maxc = (W - 4) / gs;
-    if (maxc > MAXC) maxc = MAXC;
-    char lines[MAXL][MAXC + 1];
-    int n = wrap(text, lines, maxc);
-    g_rows = n * lh + 2;
-    for (int i = 0; i < n; i++) {
-        int len = strlen(lines[i]);
-        int x = (W - len * gs) / 2;
-        for (int k = 0; k < len; k++) put_char(x + k * gs, 1 + i * lh, (unsigned char)lines[i][k], gs);
+    int size = (14 * g_pct + 50) / 100;
+    for (int line = 0; line < MAXL; line++) {
+        while (*text == ' ' || *text == '\n') text++;
+        if (!*text) break;
+        int w;
+        const char *end = fit_line(text, size, &w);
+        int x = (W - w) / 2, y = 1 + line * (size + 2);
+        while (text < end) {
+            const letter_t *g = letter_get(letter_next(&text), size);
+            for (int j = 0; j < size; j++)
+                for (int i = 0; i < g->width; i++) {
+                    int xx = x + g->left + i;
+                    if ((unsigned)xx >= W) continue;
+                    u8 value = g->alpha[j][i] << 4;
+                    if (value > g_mask[y+j][xx]) g_mask[y+j][xx] = value;
+                }
+            x += g->advance;
+        }
+        g_rows = y + size + 1;
     }
     outline(g_rows);
 }
@@ -186,11 +93,20 @@ void overlay_set_size(int pct)
 
 int overlay_size(void) { return g_pct; }
 
+static int position;
+void overlay_set_position(int value) { position = value >= 0 && value <= 2 ? value : 0; }
+int overlay_position(void) { return position; }
+int overlay_y(int rows)
+{
+    /* Leave room for captions already present in the video. */
+    return position == 2 ? 8 : H - rows - (position == 1 ? 44 : 4);
+}
+
 void overlay_draw(u16 *fb, const char *text)
 {
     if (text != g_cur || g_force) { build(text); g_force = 0; }
     if (!g_rows) return;
-    int y0 = H - 4 - g_rows;
+    int y0 = overlay_y(g_rows);
     for (int x = 0; x < W; x++) {
         u16 *col = fb + x * H;
         for (int r = 0; r < g_rows; r++) {

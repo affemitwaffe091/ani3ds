@@ -35,7 +35,7 @@ typedef struct {
     void (*status)(const char *title, const vp_state *s); /* ~4x per second, for the bottom screen */
     /* ani3ds additions (optional, may be NULL) */
     void (*overlay)(u16 *fb, double pts);   /* top framebuffer (rotated 240x400 RGB565) after each new frame */
-    void (*tick)(u32 kdown, double pts);    /* once per UI loop iteration, with that iteration's keys */
+    u32 (*tick)(u32 kdown, double *seek, int *refresh); /* UI keys and optional absolute seek */
     /* subtitle mask for pts: 400 x rows bytes (high nibble text, low nibble outline coverage 0-15); *changed when it differs */
     const u8 *(*sub_mask)(double pts, int *rows, int *changed);
 } vp_ui;
