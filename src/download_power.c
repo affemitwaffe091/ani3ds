@@ -43,9 +43,17 @@ static void backlights(bool enable)
  * On an open console a single pulse is enough. Never touch the power LED. */
 static bool led_pattern(bool green, bool repeat)
 {
+    /* libctru 2.7.0 uses the legacy field names. Both APIs send
+     * the same four animation bytes and three 32-byte RGB arrays. */
+#if defined(ANI3DS_TEST_LEGACY_MCU) || (defined(__3DS__) && !__has_include(<3ds/services/mcu_common.h>))
+    InfoLedPattern p = {0};
+    p.delay = 39;
+    p.loopDelay = repeat ? 0 : 0xff;
+#else
     MCU_InfoLedPattern p = {0};
     p.animation.ticksPerFrame = 39; /* hardware stores ticks minus one */
     p.animation.numLastFrameRepeats = repeat ? 0 : 0xff;
+#endif
     if (green) p.greenPattern[0] = p.greenPattern[1] = 255;
     Result rc = mcuHwcInit();
     if (R_SUCCEEDED(rc)) {

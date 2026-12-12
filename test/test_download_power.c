@@ -20,11 +20,20 @@ Result GSPLCD_PowerOffBacklight(unsigned mask) { assert(mask==3); lit=false; ret
 Result mcuHwcInit(void) { return led_error; }
 void mcuHwcExit(void) {}
 u8 mcuTicksFromMs(unsigned ms) { assert(ms==100); return 50; }
+#ifdef ANI3DS_TEST_LEGACY_MCU
+Result MCUHWC_SetInfoLedPattern(const InfoLedPattern *p)
+{
+    assert((p->delay+1)*32 == 512*5/2);
+    bool green=p->greenPattern[0]!=0;
+    assert(p->loopDelay == (green && !open ? 0 : 255));
+    assert(!p->smoothing && !p->blinkSpeed);
+#else
 Result MCUHWC_SetInfoLedPattern(const MCU_InfoLedPattern *p)
 {
     assert((p->animation.ticksPerFrame+1)*32 == 512*5/2);
     bool green=p->greenPattern[0]!=0;
     assert(p->animation.numLastFrameRepeats == (green && !open ? 0 : 255));
+#endif
     for(int i=0;i<32;i++) {
         assert(!p->redPattern[i] && !p->bluePattern[i]);
         assert(p->greenPattern[i]==(green && i<2 ? 255 : 0));

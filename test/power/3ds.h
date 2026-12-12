@@ -11,6 +11,10 @@ typedef struct {
     struct { u8 ticksPerFrame, frameTransitionDelay, numLastFrameRepeats, pad; } animation;
     u8 redPattern[32], greenPattern[32], bluePattern[32];
 } MCU_InfoLedPattern;
+typedef struct {
+    u8 delay, smoothing, loopDelay, blinkSpeed;
+    u8 redPattern[32], greenPattern[32], bluePattern[32];
+} InfoLedPattern;
 u64 osGetTime(void);
 void aptSetSleepAllowed(bool allowed);
 bool aptIsSleepAllowed(void);
@@ -24,4 +28,8 @@ Result GSPLCD_PowerOffBacklight(unsigned screens);
 Result mcuHwcInit(void);
 void mcuHwcExit(void);
 u8 mcuTicksFromMs(unsigned ms);
+#ifdef ANI3DS_TEST_LEGACY_MCU
+Result MCUHWC_SetInfoLedPattern(const InfoLedPattern *p);
+#else
 Result MCUHWC_SetInfoLedPattern(const MCU_InfoLedPattern *p);
+#endif

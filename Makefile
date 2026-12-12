@@ -59,6 +59,8 @@ linux-test:
 	$(OUT)/download-rate-test
 	gcc -O1 -g -Wall -Wextra -Itest/power -Isrc -o $(OUT)/download-power-test test/test_download_power.c src/download_power.c
 	$(OUT)/download-power-test
+	gcc -O1 -g -Wall -Wextra -DANI3DS_TEST_LEGACY_MCU -Itest/power -Isrc -o $(OUT)/download-power-legacy-test test/test_download_power.c src/download_power.c
+	$(OUT)/download-power-legacy-test
 	gcc -O1 -g -Wall -Wextra -Wno-unused-parameter -Isrc -o $(OUT)/update-test test/test_update.c src/net.c -lcurl -lpthread
 	$(OUT)/update-test
 	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c src/download_pack.c src/aniskip.c src/js.c -lm -lz
