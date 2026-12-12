@@ -61,8 +61,10 @@ allows sleep and skips the alert. **Closed-lid downloads** and
 New finite, unencrypted MPEG-TS HLS downloads use a single media file for
 muxed streams or one video and one audio file for split streams. Network
 workers keep downloading concurrently, but a dedicated writer serializes
-SD writes. Each worker uses a bounded 2 MiB buffer; unusually large segments
-spill to a temporary file. The compact, checksummed journal records verified
+SD writes. Workers share a bounded pool of 2 MiB buffers, including two spare
+buffers so transfers can continue while the writer commits completed segments.
+If allocation fails, the synchronous writer is retained. Unusually large
+segments spill to a temporary file. The compact, checksummed journal records verified
 segment offsets and sizes; local HLS byte ranges retain playback and seeking.
 Existing DL1–DL4 files and partials remain supported, and fMP4/AAC-resource
 playlists retain the existing file-based path. The app never re-encodes the video.
