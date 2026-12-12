@@ -40,10 +40,12 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 - Tap **Download** on the episode page to choose one episode or all remaining episodes (with confirmation). **X** scans subtitle availability and **Y** opens episode details, as before.
 - Browse while downloads run. The **Downloads** tab shows the queue, completed episodes, progress, size and current transfer speed. Press A to play a saved episode or retry a failed entry; Y deletes/cancels with confirmation. X or the Pause/Resume button pauses or resumes the queue.
-- Download settings are separate from streaming: 360p/480p/720p, 1–9 simultaneous segment transfers (default 4), and Normal/Eco power. Normal spreads transfers over the application core and the additional New 3DS core; Eco uses the application core.
-- The queue is persisted. Downloads pause before playback, resume when browsing again, and wait without Wi-Fi. On restart, completed HLS resources are reused when the manifest matches. Renewed CDN URLs are compared against a canonical playlist identity and cached samples; a changed manifest restarts safely rather than mixing encodings.
+- Set download quality independently to 480p (default) or 720p. Select 1–9 simultaneous transfers (default 4) and Normal or Eco power. Older 360p preferences and pending requests move to 480p. Saved video files keep their original resolution. Normal spreads transfers over the application core and the additional New 3DS core; Eco uses the application core.
+- The queue and your pause choice survive a restart. Downloads pause before playback, resume when browsing again, and wait without Wi-Fi. On restart, completed HLS resources are reused when the manifest matches. Renewed CDN URLs are compared against a canonical playlist identity and cached samples; a changed manifest restarts safely rather than mixing encodings.
 - Finite unencrypted HLS with muxed or separate audio/video is stored locally (MPEG-TS, supported AAC and whole fMP4 resources). Other formats, including unsupported playlist tags, use the existing lossless MP4 remux fallback. That fallback restarts an unfinished episode instead of resuming individual segments.
-- Green dots identify downloaded episodes; orange dots identify queued episodes. Offline playback uses saved subtitles, where available; online AniSkip timing lookup is not performed.
+- Green dots identify downloaded episodes; orange dots identify queued episodes. New downloads save available subtitles and AniSkip timestamps. Offline playback reads both from the SD card. Older files without timestamps still play.
+- Saved episodes are grouped by title and language, then sorted by episode number. The top screen shows the last saved position for an unfinished episode. Press **X** during offline playback or tap **Next** to play the next consecutive numbered episode in the same language and audio mode. If it is missing, the current video continues.
+- The library checks individual segments when you start playback. If an episode is incomplete, remove that entry and download it again. A temporary playlist request failure preserves completed segments for retry.
 - Saved files and the queue live in `sdmc:/3ds/ani3ds/downloads/`. Legacy saved MP4 episodes remain supported. The library/queue limit is 256 entries and the per-episode safety limit is about 2 GiB.
 
 The download manager retains 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and a 4 MiB socket-service pool (2 MiB fallback). The existing MP4 fallback retains its tested HLS prefetch policy. Download-specific socket settings do not change the streaming player.
@@ -101,7 +103,7 @@ Or download `ani3ds.cia` from [Releases](https://github.com/affemitwaffe091/ani3
 ## Building
 Needs devkitARM + libctru, citro2d/citro3d, the 3DS portlibs (curl, mbedtls, zlib, libjpeg-turbo, libpng), makerom (Project_CTR), bannertool and a CA bundle; the paths are set at the top of the `Makefile`.
 
-ffmpeg 5.1 for the 3DS: copy `deps/ffmpeg/pbnet.c` into `libavformat/` of the ffmpeg source and run `deps/build-ffmpeg.sh` (adjust its paths). It adds a curl-backed http/https protocol (`pbnet`).
+ffmpeg 5.1 for the 3DS: copy `deps/ffmpeg/pbnet.c` into `libavformat/` of the ffmpeg source and run `deps/build-ffmpeg.sh` (adjust its paths). It adds a curl-backed http/https protocol (`pbnet`). Rebuild older FFmpeg libraries to enable the MP4 muxer and AAC bitstream filter required for the download fallback.
 
 ```
 make            # build/ani3ds.cia and build/ani3ds.3dsx

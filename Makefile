@@ -45,11 +45,11 @@ $(OUT)/ani3ds.3dsx: $(OUT)/ani3ds.elf $(OUT)/ani3ds.smdh $(OUT)/romfs/ca-bundle
 	$(TOOLS)/3dsxtool $< $@ --smdh=$(OUT)/ani3ds.smdh --romfs=$(OUT)/romfs
 
 $(OUT)/ani3ds.cia: $(OUT)/ani3ds.elf $(OUT)/ani3ds.smdh $(OUT)/ani3ds.bnr $(OUT)/romfs/ca-bundle 3ds/ani3ds.rsf
-	cd $(OUT) && $(MAKEROM) -f cia -elf ani3ds.elf -rsf ../3ds/ani3ds.rsf -icon ani3ds.smdh -banner ani3ds.bnr -o ani3ds.cia
+	cd $(OUT) && $(MAKEROM) -f cia -elf ani3ds.elf -rsf "$(abspath 3ds/ani3ds.rsf)" -icon ani3ds.smdh -banner ani3ds.bnr -o ani3ds.cia
 
 linux-test:
 	@mkdir -p $(OUT)
-	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c
+	gcc -O1 -g -Wall -Wextra -Isrc -DDOWNLOAD_DIR='"/tmp/ani3ds-download-store-test"' -o $(OUT)/download-store-test test/test_download_store.c src/download_store.c src/aniskip.c src/js.c -lm
 	$(OUT)/download-store-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/aniskip-test test/test_aniskip.c src/aniskip.c src/js.c -lm
 	$(OUT)/aniskip-test

@@ -1,6 +1,7 @@
 #ifndef ANI3DS_DOWNLOAD_H
 #define ANI3DS_DOWNLOAD_H
 #include "scrape.h"
+#include "aniskip.h"
 #include <stdint.h>
 #ifndef DOWNLOAD_DIR
 #define DOWNLOAD_DIR "sdmc:/3ds/ani3ds/downloads"
@@ -22,6 +23,9 @@ typedef struct {
 void download_entry_init(download_entry *e, const anime_t *a, const char *ep,
                          const char *mode, const char *lang);
 void download_path(const download_entry *e, const char *ext, char *out, size_t cap);
+int download_next(const download_entry *saved, int n, int current);
+int download_save_times(const download_entry *e, const char *body);
+void download_read_times(const download_entry *e, skip_track *track);
 int download_exists(const download_entry *e);
 int download_list(download_entry *out, int max);
 int download_publish(const download_entry *e);
@@ -33,5 +37,5 @@ void download_remove_cache(const download_entry *e);
 int download_hls_path(const download_entry *e, char *out, size_t cap);
 int download_hls(download_job *j, const source_t *s);
 void download_run(void *arg);
-int play_download(const download_entry *e, char *msg, size_t msglen);
+int play_download(const download_entry *e, int has_next, char *msg, size_t msglen);
 #endif

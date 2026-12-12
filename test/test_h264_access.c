@@ -3,6 +3,15 @@
 
 int main(void)
 {
+    uint8_t retry[721] = {0,0,1,0x65,0x88};
+    assert(annexb_initial_idr_retry(retry,721,721,0));
+    assert(!annexb_initial_idr_retry(retry,721,721,1));
+    assert(!annexb_initial_idr_retry(retry,721,720,0));
+    assert(!annexb_initial_idr_retry(retry,4,4,0));
+    retry[3]=0x41;
+    assert(!annexb_initial_idr_retry(retry,721,721,0));
+    retry[3]=0xe5;
+    assert(!annexb_initial_idr_retry(retry,721,721,0));
     const uint8_t annexb[] = {
         0, 0, 0, 1, 0x09, 0x10,
         0, 0, 0, 1, 0x67, 0x42,

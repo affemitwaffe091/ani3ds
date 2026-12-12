@@ -579,6 +579,12 @@ static int ani_sources_on(const char *id, const char *ep, const char *mode, sour
                 }
         }
     }
+    const jval *watch=js_find(d,"data",is_watch_data);
+    const char *selected=js_str(js_get(js_get(watch,"media"),"id"));
+    if (selected && !strcmp(id,selected)) {
+        const char *mal=js_raw(js_at(js_get(js_get(watch,"externalIds"),"mal"),0));
+        if (mal) for (int i=0;i<n;i++) cpy(v[i].mal,sizeof v[i].mal,mal);
+    }
     js_free(d);
     if (!n) {
         free(v);

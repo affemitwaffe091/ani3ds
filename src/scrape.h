@@ -59,6 +59,7 @@ typedef struct {
 typedef struct {
     char track[8];       /* ssub (soft subs), sub (hard subs), dub */
     char provider[24], server[64];
+    char mal[16];        /* episode page ID for optional offline timing data */
     char url[1536];      /* hls master playlist (or a direct file) */
     char referer[256], origin[128];
     int hls;

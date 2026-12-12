@@ -21,7 +21,7 @@ extern int g_nsite_langs;
 int observe_subtitle_language(const char *code, const char *label);
 extern int g_subs_on, g_maxq, g_wide, g_subsize, g_bot_off;
 extern int g_ui_text;       /* classic text interface instead of the graphical one */
-extern int g_dl_quality, g_dl_parallel, g_dl_eco;
+extern int g_dl_quality, g_dl_parallel, g_dl_eco, g_qpaused;
 extern int g_pics;          /* cover pictures in the graphical interface */
 void save_config(void);
 void bottom_light(int on);

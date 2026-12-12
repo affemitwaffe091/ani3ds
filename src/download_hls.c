@@ -31,6 +31,7 @@ static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t
 typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
     char dir[160]; LightLock lock;
+    unsigned char *cached; /* immutable once worker threads start */
     int next, done, failed, unsupported; char error[128];
 } pool_t;
 static int cancelled(download_job *j) { return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE); }
@@ -241,8 +242,7 @@ static void fetch_worker(void *arg)
         int i=p->next++;
         LightLock_Unlock(&p->lock);
         if(i>=p->plan->n)break;
-        char path[192];resource_path(p->plan,p->dir,i,path,sizeof path);
-        if(segment_size(path,p->plan->kind[i]))continue;
+        if(p->cached[i])continue;
         int r=fetch(p,c,i);
         if(r){
             if(r!=-2){LightLock_Lock(&p->lock);if(r==UNSUPPORTED)p->unsupported=1;snprintf(p->error,sizeof p->error,"Segment %d failed",i+1);__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);LightLock_Unlock(&p->lock);}
@@ -396,6 +396,7 @@ static int write_files(pool_t *p)
     FILE *f=fopen(temp,"w");if(!f)return -1;
     int ok=1;
     for(int i=0;i<p->plan->n;i++){
+        if(stopped(p)){ok=0;break;}
         char resource[192];resource_path(p->plan,p->dir,i,resource,sizeof resource);
         unsigned size=segment_size(resource,p->plan->kind[i]);
         if(!size||fprintf(f,"%05d.%s %u\n",i,extension(p->plan->kind[i]),size)<=0){ok=0;break;}
@@ -415,13 +416,16 @@ int download_hls(download_job *j,const source_t *source)
     plan_t plan={0};
     pool_t p={.job=j,.source=source,.plan=&plan};
     int ret=UNSUPPORTED;
-    if(!master||cancelled(j))goto out;
+    if(cancelled(j)) goto out;
+    if(!master || strncmp(master,"#EXTM3U",7)) goto unavailable;
     const char *base=final[0]?final:source->final_url[0]?source->final_url:source->url;
     if(strstr(master,"#EXT-X-STREAM-INF")){
         vurl=vp_download_variant(base,master,j->maxq,&aurl);
+        if (!vurl) goto out;
         video=load_playlist(vurl,source,vu,sizeof vu);
         if(aurl)audio=load_playlist(aurl,source,au,sizeof au);
-        if(!video||(aurl&&!audio))goto out;
+        if(!video || strncmp(video,"#EXTM3U",7) ||
+           (aurl && (!audio || strncmp(audio,"#EXTM3U",7)))) goto unavailable;
     }else{
         video=strdup(master);snprintf(vu,sizeof vu,"%s",base);
         if(!video)goto out;
@@ -486,10 +490,21 @@ int download_hls(download_job *j,const source_t *source)
     }
     LightLock_Init(&p.lock);
     unsigned total=0;
+    p.cached=calloc(plan.n,1);
+    if(!p.cached){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
     for(int i=0;i<plan.n;i++){
+        if(cancelled(j))goto out;
         char path[192];resource_path(&plan,p.dir,i,path,sizeof path);
         unsigned size=segment_size(path,plan.kind[i]);
-        if(size){if(size>TOTAL_CAP-total)goto out;total+=size;p.done++;}
+        if(size){
+            if(size>TOTAL_CAP-total){
+                snprintf(j->error,sizeof j->error,"Episode exceeds size limit");
+                goto out;
+            }
+            total+=size;
+            p.done++;
+            p.cached[i]=1;
+        }
         else remove(path);
     }
     __atomic_store_n(&j->bytes_live,total,__ATOMIC_RELEASE);
@@ -521,8 +536,15 @@ int download_hls(download_job *j,const source_t *source)
         }
     }
     if(ret)snprintf(j->error,sizeof j->error,"%s",cancelled(j)?"Download paused":p.error[0]?p.error:"Incomplete HLS download");
+    goto out;
+unavailable:
+    ret=-1;
+    snprintf(j->error,sizeof j->error,"Playlist unavailable. Retry to resume");
 out:
-    if(cancelled(j))ret=-1;
+    free(p.cached);
+    /* Once the metadata has been published, a simultaneous pause must
+     * not make the caller unlink subtitles from the completed episode. */
+    if(ret && cancelled(j))ret=-1;
     if(ret==UNSUPPORTED)app_log("download: unsupported playlist/resources; using existing MP4 downloader");
     free(master);free(video);free(audio);free(vurl);free(aurl);free(vloc);free(aloc);free_plan(&plan);
     return ret;

@@ -1,4 +1,6 @@
 #include "download.h"
+#include "quality.h"
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,12 +62,12 @@ static int read_line(FILE *f, char *s, size_t cap)
     return c=='\n';
 }
 
-static int read_entry(const char *key, download_entry *e)
+static int read_entry(const char *key, download_entry *e, int verify)
 {
     if (!valid_key(key)) return 0;
     memset(e, 0, sizeof *e);
     snprintf(e->key, sizeof e->key, "%s", key);
-    char path[160], ver[16], line[64];
+    char path[256], ver[16], line[64];
     download_path(e, "meta", path, sizeof path);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -91,6 +93,12 @@ static int read_entry(const char *key, download_entry *e)
     if (ok && e->segments) {
         char dir[160];
         download_path(e,"segments",dir,sizeof dir);
+        /* Listing the library must not stat thousands of segments per show.
+         * Verify the full file manifest immediately before opening a video. */
+        if (!verify) {
+            snprintf(path,sizeof path,"%s/index.m3u8",dir);
+            return !stat(path,&st) && S_ISREG(st.st_mode) && st.st_size>0;
+        }
         uint64_t total=0;
         FILE *files=NULL;
         if(!strcmp(ver,"ANI3DS-DL3")){
@@ -100,7 +108,7 @@ static int read_entry(const char *key, download_entry *e)
         int valid=1;
         for(int i=0;i<e->segments;i++){
             unsigned long long bytes=0;
-            char name[24],line[64],prefix[8];
+            char name[24],line[64],prefix[16];
             snprintf(prefix,sizeof prefix,"%05d.",i);
             if(files){
                 if(!read_line(files,line,sizeof line)||sscanf(line,"%23s %llu",name,&bytes)!=2 ||
@@ -125,7 +133,37 @@ static int read_entry(const char *key, download_entry *e)
 int download_exists(const download_entry *e)
 {
     download_entry tmp;
-    return read_entry(e->key, &tmp);
+    return read_entry(e->key, &tmp, 1);
+}
+
+/* Never silently jump over a missing episode or change language. */
+int download_next(const download_entry *saved, int n, int current)
+{
+    if (current < 0 || current >= n) return -1;
+    const download_entry *a = &saved[current];
+    if (!a->ep[0] || strspn(a->ep,"0123456789") != strlen(a->ep)) return -1;
+    long ep = strtol(a->ep,NULL,10);
+    if (ep < 0 || ep >= 1000000000) return -1;
+    for (int i=0; i<n; i++) {
+        const download_entry *b = &saved[i];
+        if (strcmp(a->mode,b->mode) || strcmp(a->lang,b->lang)) continue;
+        if (a->al[0] && b->al[0] ? strcmp(a->al,b->al) : strcmp(a->id,b->id)) continue;
+        if (strspn(b->ep,"0123456789") == strlen(b->ep) && strtol(b->ep,NULL,10)==ep+1) return i;
+    }
+    return -1;
+}
+
+static int library_order(const void *pa,const void *pb)
+{
+    const download_entry *a=pa,*b=pb;
+    int c=strcasecmp(a->title,b->title);
+    if (!c) c=strcmp(a->mode,b->mode);
+    if (!c) c=strcmp(a->lang,b->lang);
+    if (c) return c;
+    double x=strtod(a->ep,NULL),y=strtod(b->ep,NULL);
+    if (!(x>=0)) x=0;
+    if (!(y>=0)) y=0;
+    return x<y ? -1 : x>y ? 1 : strcmp(a->key,b->key);
 }
 
 int download_list(download_entry *out, int max)
@@ -137,9 +175,10 @@ int download_list(download_entry *out, int max)
     while (n < max && (d = readdir(dir))) {
         if (strlen(d->d_name) != 21 || strcmp(d->d_name+16,".meta")) continue;
         char k[17]; memcpy(k,d->d_name,16); k[16]=0;
-        if (read_entry(k,&out[n])) n++;
+        if (read_entry(k,&out[n],0)) n++;
     }
     closedir(dir);
+    if (n>1) qsort(out,n,sizeof *out,library_order);
     return n;
 }
 
@@ -175,15 +214,59 @@ int download_hls_path(const download_entry *e,char *out,size_t cap)
     return snprintf(out,cap,"%s/%s.segments/index.m3u8",DOWNLOAD_DIR,e->key)<(int)cap ? 0 : -1;
 }
 
+/* Store only bounded, parseable timing responses. A failed metadata lookup
+ * never prevents the episode from downloading or playing. */
+int download_save_times(const download_entry *e, const char *body)
+{
+    if (!body || !valid_key(e->key)) return -1;
+    size_t n=strlen(body);
+    if (!n || n>16384) return -1;
+    skip_track track;
+    skip_parse(&track,body);
+    if (!track.range[SKIP_OP].length && !track.range[SKIP_ED].length) return -1;
+    char tmp[160], path[160];
+    download_path(e,"skip.part",tmp,sizeof tmp);
+    download_path(e,"skip",path,sizeof path);
+    FILE *f=fopen(tmp,"wb");
+    if (!f) return -1;
+    int ok=fwrite(body,1,n,f)==n;
+    if (fclose(f)) ok=0;
+    if (!ok || rename(tmp,path)) { remove(tmp); return -1; }
+    return 0;
+}
+
+void download_read_times(const download_entry *e, skip_track *track)
+{
+    *track=(skip_track){0};
+    if (!valid_key(e->key)) return;
+    char path[160];
+    download_path(e,"skip",path,sizeof path);
+    FILE *f=fopen(path,"rb");
+    if (!f) return;
+    char *buf=malloc(16385);
+    if (buf) {
+        size_t n=fread(buf,1,16385,f);
+        if (n && n<=16384 && !ferror(f)) { buf[n]=0; skip_parse(track,buf); }
+        free(buf);
+    }
+    fclose(f);
+}
+
 int download_delete(const download_entry *e)
 {
     if (!valid_key(e->key)) return -1;
     char path[160];
     download_path(e,"mp4",path,sizeof path);
     if (remove(path) && errno != ENOENT) return -1;
-    download_path(e,"vtt",path,sizeof path); remove(path);
-    download_path(e,"meta",path,sizeof path); remove(path);
     download_remove_cache(e);
+    download_path(e,"segments",path,sizeof path);
+    struct stat remaining;
+    if (!stat(path,&remaining) || errno!=ENOENT) return -1;
+    const char *ext[]={"mp4.part","vtt","skip","skip.part","meta.part","meta"};
+    for (unsigned i=0;i<sizeof ext/sizeof *ext;i++) {
+        download_path(e,ext[i],path,sizeof path);
+        if (remove(path) && errno!=ENOENT) return -1;
+    }
     return 0;
 }
 
@@ -231,6 +314,7 @@ static int queue_read(const char *path, download_pending *out,int max)
             sscanf(line,"%d %d",&q->maxq,&q->failed)!=2 ||
             (q->maxq!=360 && q->maxq!=480 && q->maxq!=720) ||
             (q->failed!=0 && q->failed!=1)) { fclose(f); return -1; }
+        q->maxq=quality_load(q->maxq);
         anime_t a={0}; download_entry check;
         snprintf(a.id,sizeof a.id,"%s",e->id); snprintf(a.al,sizeof a.al,"%s",e->al);
         download_entry_init(&check,&a,e->ep,e->mode,e->lang);

@@ -49,6 +49,19 @@ void download_run(void *arg)
     } while (k == -2);
     if (k < 0 || cancelled(j)) goto done;
     source_t *s = &sources[k];
+    char skip[180];
+    if (skip_url(skip,sizeof skip,s->mal,e->ep)) {
+        skip_track cached;
+        download_read_times(e,&cached);
+        if (!cached.range[0].length && !cached.range[1].length && !cancelled(j)) {
+            long status=0;
+            char *body=net_skip_get(skip,&status);
+            if (body && status==200 && !download_save_times(e,body))
+                app_log("download: saved AniSkip timings");
+            free(body);
+        }
+    }
+    if (cancelled(j)) goto done;
     if (s->subs[0]) {
         long st=0; size_t len=0; char err[100];
         char *data = NULL;
@@ -82,7 +95,7 @@ void download_run(void *arg)
         goto done;
     }
     if (cancelled(j)) goto done;
-    download_remove_cache(e);
+    /* A failed MP4 fallback must not destroy a resumable partial download. */
     __atomic_store_n(&j->bytes_live,0,__ATOMIC_RELEASE);
     __atomic_store_n(&j->percent,-1,__ATOMIC_RELEASE);
     vp_max_h=j->maxq;
@@ -103,6 +116,7 @@ void download_run(void *arg)
         remove(video);
         snprintf(j->error,sizeof j->error,"Cannot finalize download on SD card"); goto done;
     }
+    download_remove_cache(e);
     j->result=0;
 done:
     if (j->result) {

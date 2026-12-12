@@ -66,6 +66,16 @@ static inline int annexb_mvd_zero_tail(const uint8_t *data, size_t size, size_t 
     return 0;
 }
 
+/* Only an intact reference IDR at the very start of the first unit
+ * after avcC configuration is eligible for a single zero-progress retry. */
+static inline int annexb_initial_idr_retry(const uint8_t *data, size_t size,
+                                          size_t remaining, unsigned attempt)
+{
+    return !attempt && remaining == size && size > 4 &&
+           data[0] == 0 && data[1] == 0 && data[2] == 1 &&
+           (data[3] & 0x9f) == 5 && (data[3] & 0x60);
+}
+
 /* MVD reports a suffix length after consuming part of an Annex B buffer.
  * Resume only at an intact start code and require forward progress. */
 static inline size_t annexb_mvd_resume(const uint8_t *data, size_t size, size_t remaining)

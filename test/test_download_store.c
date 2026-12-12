@@ -17,6 +17,20 @@ int main(void)
     strcpy(a.id,"updated-provider-id");
     download_entry_init(&y,&a,"1","sub","en");
     assert(!strcmp(x.key,y.key));
+    download_entry library[6];
+    download_entry_init(&library[0],&a,"4","sub","en");
+    download_entry_init(&library[1],&a,"2","dub","en");
+    download_entry_init(&library[2],&a,"2","sub","de");
+    download_entry_init(&library[3],&a,"1","sub","en");
+    download_entry_init(&library[4],&a,"2","sub","en");
+    download_entry_init(&library[5],&a,"1.5","sub","en");
+    assert(download_next(library,4,3)==-1);
+    assert(download_next(library,6,3)==4);
+    assert(download_next(library,6,4)==-1);
+    assert(download_next(library,6,5)==-1);
+    assert(download_next(library,6,-1)==-1);
+    strcpy(library[4].al,"5678");
+    assert(download_next(library,6,3)==-1);
     mkdir(DOWNLOAD_DIR,0700);
     download_delete(&x);
     char p[160];
@@ -24,6 +38,15 @@ int main(void)
     FILE *f=fopen(p,"wb"); assert(f);
     assert(fwrite("abc",1,3,f)==3); fclose(f);
     assert(!download_exists(&x)); /* incomplete, no published metadata */
+    const char *op="{\"found\":true,\"results\":[{\"skipType\":\"op\",\"interval\":{\"startTime\":2,\"endTime\":80},\"episodeLength\":1300}]}";
+    skip_track times;
+    assert(download_save_times(&x,"not json")==-1);
+    assert(download_save_times(&x,op)==0);
+    download_read_times(&x,&times);
+    assert(skip_target(&times,3,1300)==80);
+    assert(skip_target(&times,6,1300)<0);
+    download_read_times(&x,&times);
+    assert(skip_target(&times,3,1200)<0);
     x.height=480; x.bytes=3;
     assert(!download_publish(&x));
     assert(download_exists(&x));
@@ -34,6 +57,19 @@ int main(void)
     assert(!download_exists(&x)); /* mismatched size */
     assert(!download_delete(&x));
     assert(!download_list(list,3));
+    download_read_times(&x,&times);
+    assert(!skip_visible(&times,SKIP_OP,1300));
+    for (int i=0;i<3;i++) {
+        const char *number[]={"10","2","1"};
+        download_entry t;
+        download_entry_init(&t,&a,number[i],"sub","en");
+        download_path(&t,"mp4",p,sizeof p);
+        f=fopen(p,"wb"); assert(f); fputs("abc",f); fclose(f);
+        t.height=480;t.bytes=3;assert(!download_publish(&t));
+    }
+    assert(download_list(list,3)==3);
+    assert(!strcmp(list[0].ep,"1") && !strcmp(list[1].ep,"2") && !strcmp(list[2].ep,"10"));
+    for (int i=0;i<3;i++)assert(!download_delete(&list[i]));
     download_pending queue[2]={{.entry=x,.maxq=480},{.entry=y,.maxq=720,.failed=1}};
     download_pending loaded[2];
     assert(!download_queue_save(queue,2));
@@ -42,8 +78,9 @@ int main(void)
     assert(loaded[1].failed==1 && loaded[1].maxq==720);
     assert(!rename(DOWNLOAD_DIR "/queue.txt",DOWNLOAD_DIR "/queue.bak"));
     assert(download_queue_load(loaded,2)==2);
+    queue[0].maxq=360;
     assert(!download_queue_save(queue,1));
-    assert(download_queue_load(loaded,2)==1);
+    assert(download_queue_load(loaded,2)==1 && loaded[0].maxq==480);
     assert(!download_queue_save(queue,0));
     assert(download_queue_load(loaded,2)==0);
     remove(DOWNLOAD_DIR "/queue.txt");
@@ -63,6 +100,7 @@ int main(void)
     snprintf(path,sizeof path,"%s/00000.ts",dir);remove(path);
     assert(!download_exists(&x));
     assert(!download_delete(&x));
-    rmdir(DOWNLOAD_DIR);
+    assert(!rmdir(DOWNLOAD_DIR));
+    puts("Offline next, ordering, AniSkip, cache validation and queue migration passed");
     return 0;
 }

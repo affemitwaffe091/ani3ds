@@ -65,7 +65,7 @@ int g_nhist;
 
 char g_mode[8] = "sub";
 int g_subs_on = 1;
-int g_dl_quality=480, g_dl_parallel=4, g_dl_eco=0;
+int g_dl_quality=QUALITY_DEFAULT, g_dl_parallel=4, g_dl_eco=0, g_qpaused=0;
 int g_maxq = QUALITY_DEFAULT;        /* largest stream height to pick when smaller ones exist */
 int g_wide = 1;                 /* 800 px top screen (videos and the graphical interface) */
 int g_subsize = 100;     /* subtitle size in percent (D-pad up/down while playing) */
@@ -379,8 +379,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\ndlq=%d\ndlpar=%d\ndleco=%d\n",
-            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip,g_dl_quality,g_dl_parallel,g_dl_eco);
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\ndlq=%d\ndlpar=%d\ndleco=%d\ndlpaused=%d\n",
+            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip,g_dl_quality,g_dl_parallel,g_dl_eco,g_qpaused);
     fclose(f);
 }
 
@@ -399,7 +399,8 @@ static void load_config(void)
             if (l[8] && strspn(l + 8, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == strlen(l + 8))
                 snprintf(g_sub_lang, sizeof g_sub_lang, "%s", l + 8);
         }
-        if (!strncmp(l,"dlq=",4)) { int q=atoi(l+4); if(q==360||q==480||q==720)g_dl_quality=q; }
+        if (!strncmp(l,"dlq=",4)) g_dl_quality=quality_load(atoi(l+4));
+        if (!strncmp(l,"dlpaused=",9)) g_qpaused=atoi(l+9)!=0;
         if (!strncmp(l,"dlpar=",6)) { int p=atoi(l+6); if(p>=1&&p<=9)g_dl_parallel=p; }
         if (!strncmp(l,"dleco=",6)) g_dl_eco=atoi(l+6)!=0;
         if (!strncmp(l, "maxq=", 5)) g_maxq = quality_load(atoi(l + 5));
@@ -717,7 +718,7 @@ static u32 wait_keys(void)
 
 /* ------------------------------------------------------------ player glue */
 static double g_dur, g_pos;
-static int g_next_req;
+static int g_next_req, g_offline_last;
 static void checkpoint(double pos, int done)
 {
     int i = hist_find(&g_show);
@@ -895,7 +896,13 @@ static u32 vp_tick_cb(u32 k, double *seek, int *refresh)
         g_vol_txt = vt[vi];
         g_vol_until = osGetTime() + 1500;
     }
-    if (k & KEY_X) { g_next_req = 1; vp_quit_req = 1; }
+    if (k & KEY_X) {
+        if (g_offline_last) {
+            g_vol_txt = "Next episode not saved";
+            g_vol_until = osGetTime() + 1800;
+            k &= ~KEY_X;
+        } else { g_next_req = 1; vp_quit_req = 1; }
+    }
     if (k & KEY_SELECT) apply_setting(S_SCREEN, 1);
     if (!g_gui && (k & KEY_TOUCH)) {
         if (g_bot_off) { apply_setting(S_SCREEN, 1); return k; }
@@ -1132,8 +1139,9 @@ int play_episode(int ei, char *msg, size_t msglen)
 
 /* Offline library playback uses the same decoder, touch panel and resume
  * machinery as streaming, but never resolves a provider or waits for Wi-Fi. */
-int play_download(const download_entry *entry, char *msg, size_t msglen)
+int play_download(const download_entry *entry, int has_next, char *msg, size_t msglen)
 {
+    gui_busy("Checking saved episode...");
     if (!download_exists(entry)) {
         snprintf(msg,msglen,"Downloaded file missing or incomplete");
         return -1;
@@ -1176,7 +1184,11 @@ int play_download(const download_entry *entry, char *msg, size_t msglen)
     history_update(&g_show,e.num);
     snprintf(g_checkpoint_ep,sizeof g_checkpoint_ep,"%s",e.num);
     g_last_checkpoint=osGetTime();
-    times=(skip_track){0}; /* no network lookup for offline playback */
+    download_read_times(entry,&times);
+    g_offline_last=!has_next;
+    g_vol_txt=NULL;
+    if(vp_debug) app_log("offline: ep %s, next=%d OP=%.2f ED=%.2f",entry->ep,has_next,
+                         times.range[0].end,times.range[1].end);
     int r=-1;
     do {
         g_dur=0;
@@ -1206,6 +1218,8 @@ int play_download(const download_entry *entry, char *msg, size_t msglen)
     } while (!aptShouldClose());
     subs_free(&g_subs);
     overlay_reset();
+    g_offline_last=0;
+    g_vol_txt=NULL;
     g_show=original;
     memcpy(g_mode,original_mode,sizeof g_mode);
     if (playback_config_dirty) { playback_config_dirty=0; save_config(); }

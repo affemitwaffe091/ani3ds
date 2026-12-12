@@ -1101,11 +1101,22 @@ static void video_decode(vp_ctx *c, AVPacket *p)
         size_t next = n;
         if (r == MVD_STATUS_INCOMPLETEPROCESSING || (accepted && nal_out.remaining_size)) {
             if (!off) c->partial_packets++;
+            /* On a fresh avcC decoder the first bare IDR can be returned
+             * entirely unconsumed after sending SPS/PPS. No timestamp or
+             * picture belongs to this reply. Retry the identical packet once. */
+            if (r == MVD_STATUS_INCOMPLETEPROCESSING && c->mvd_first &&
+                c->avcc && c->avcc_has_parameters && !off && (p->flags & AV_PKT_FLAG_KEY) &&
+                annexb_initial_idr_retry(b, n, nal_out.remaining_size, attempt) &&
+                !mvd_written(c, 0)) {
+                if (vp_debug) vp_log("mvd: retry first unconsumed IDR (%08lx)", r);
+                continue;
+            }
             size_t resume = annexb_mvd_resume(b, n - off, nal_out.remaining_size);
             if (resume == n - off) {
                 if (!accepted || !annexb_mvd_zero_tail(b, n - off, nal_out.remaining_size)) {
-                    vp_log("mvd: invalid partial input (%lu bytes remain of %lu)",
-                           (unsigned long)nal_out.remaining_size, (unsigned long)(n - off));
+                    vp_log("mvd: invalid partial input (%lu bytes remain of %lu) r=%08lx first=%d off=%lu attempt=%u nal=%u",
+                           (unsigned long)nal_out.remaining_size, (unsigned long)(n - off),
+                           r,c->mvd_first,(unsigned long)off,attempt,(unsigned)(n-off>3?b[3]&31:0));
                     worker_fail(c);
                     return;
                 }
