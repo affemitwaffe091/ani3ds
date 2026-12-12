@@ -39,8 +39,49 @@ static int render(int busy, Result complete, int cancel, int changed, int early_
     return mvd_poll_picture(NULL, interrupted, render_step, written, status);
 }
 
+typedef struct {
+    mvd_output replies[5];
+    int offsets[5], calls;
+} script;
+
+static mvd_output poll_slot(void *arg, int offset)
+{
+    script *s = arg;
+    assert(s->calls < 5);
+    assert(offset == s->offsets[s->calls]);
+    return s->replies[s->calls++];
+}
+
+static void test_lookahead(void)
+{
+    mvd_output next = MVD_UNPOLLED;
+    script single = { {MVD_BUSY_PICTURE, MVD_EMPTY}, {0, 1}, 0 };
+    assert(mvd_next_picture(&single, &next, poll_slot));
+    assert(single.calls == 2 && next == MVD_EMPTY);
+    assert(!mvd_next_picture(&single, &next, poll_slot));
+    assert(single.calls == 2 && next == MVD_UNPOLLED);
+
+    /* Each return advances the tail. A second BUSY picture must not
+     * cause a second write to the same slot or lose the third picture. */
+    script burst = { {MVD_BUSY_PICTURE, MVD_BUSY_PICTURE, MVD_PICTURE, MVD_EMPTY},
+                     {0, 1, 1, 0}, 0 };
+    assert(mvd_next_picture(&burst, &next, poll_slot));
+    assert(next == MVD_BUSY_PICTURE && burst.calls == 2);
+    assert(mvd_next_picture(&burst, &next, poll_slot));
+    assert(next == MVD_PICTURE && burst.calls == 3);
+    assert(mvd_next_picture(&burst, &next, poll_slot));
+    assert(next == MVD_UNPOLLED && burst.calls == 3);
+    assert(!mvd_next_picture(&burst, &next, poll_slot));
+    assert(burst.calls == 4);
+
+    script abort = { {MVD_BUSY_PICTURE, MVD_ABORTED}, {0, 1}, 0 };
+    assert(!mvd_next_picture(&abort, &next, poll_slot));
+    assert(next == MVD_ABORTED && abort.calls == 2);
+}
+
 int main(void)
 {
+    test_lookahead();
     Result status;
     assert(render(2, MVD_STATUS_OK, -1, 1, -1, &status));
     assert(polls == 3 && sleeps == 2 && reads == 3 && status == MVD_STATUS_OK);

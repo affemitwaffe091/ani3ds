@@ -32,7 +32,7 @@
 #define TOP_W 400
 #define TOP_H 240
 #define SIG_N 240
-#define VRING 6                 /* decoded frames waiting for display */
+#define VRING 7                 /* five queued, one GPU source, one render lookahead */
 #define NBUF 20                 /* NDSP wave buffers */
 #define BUF_FRAMES 2048         /* stereo s16 frames per wave buffer */
 #define PKT_OVERHEAD 256        /* heap per queued packet besides its data: AVPacket, buffer refs, padding, node */
@@ -105,14 +105,14 @@ typedef struct {
     int pic_w, pic_h;           /* the picture inside the decoded frame (MVD may shrink it) */
     u8 *mvd_in; size_t mvd_in_cap;
     u8 *mvd_out;
-    u8 *mvd_render_buffer[2];   /* alternate private DMA targets across render calls */
-    unsigned mvd_render_index, mvd_busy_output;
+    mvd_output lookahead;
+    unsigned mvd_busy_output;
     u16 mark_value[4];
     unsigned mark_serial;
     MVDSTD_Config cfg;
     double pts_list[48]; int npts;
     u16 *ring[VRING]; double ring_pts[VRING]; u32 ring_hash[VRING];
-    int nslot;                  /* ring slots allocated (<= VRING); one stays free for the GPU */
+    int nslot;                  /* ring slots allocated (<= VRING); reserve GPU source and lookahead */
     int r_head, r_count;
     int avcc, nal_len, avcc_has_parameters;
     double catchup_clock;       /* published under lock; NAN outside active playback */
@@ -659,13 +659,6 @@ static int video_setup(vp_ctx *c)
     for (c->th[0] = 8; c->th[0] < c->oh; c->th[0] <<= 1) ;
     c->nslot = 0;
     size_t frame_bytes = (size_t)c->ow * c->oh * 2;
-    for (unsigned i = 0; i < 2; i++) {
-        c->mvd_render_buffer[i] = linearAlloc(frame_bytes + 4096);
-        if (!c->mvd_render_buffer[i]) {
-            vp_log("no linear memory for MVD render buffers");
-            return -1;
-        }
-    }
     /* frames in linear memory: MVD decodes straight into the next free one and the GPU's transfer
      * engine reads them (+4 KB: a tile transfer may read a little past the last row) */
     for (int i = 0; i < VRING; i++) {
@@ -686,7 +679,7 @@ static int video_setup(vp_ctx *c)
                 C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
             }
     }
-    if (c->nslot < 3) { vp_log("no memory for frames (%d slots, linear free %lu KB)", c->nslot, linearSpaceFree() / 1024); return -1; }
+    if (c->nslot < 4) { vp_log("no memory for frames (%d slots, linear free %lu KB)", c->nslot, linearSpaceFree() / 1024); return -1; }
     {   /* what of each tile is picture (the rest is the 16px padding) */
         int w = c->pic_w, h = c->pic_h, n = 0;
         for (int a = 0; a < c->nty; a++)
@@ -795,10 +788,10 @@ static void mark_lines(vp_ctx *c, int flush)
         else svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, a, 32);
     }
 }
-static void mvd_target(vp_ctx *c)
+static void mvd_target(vp_ctx *c, int offset)
 {
     LightLock_Lock(&c->lock);
-    int slot = (c->r_head + c->r_count) % c->nslot;
+    int slot = (c->r_head + c->r_count + offset) % c->nslot;
     LightLock_Unlock(&c->lock);
     c->mvd_out = (u8 *)c->ring[slot];
     c->cfg.physaddr_outdata0 = osConvertVirtToPhys(c->mvd_out);
@@ -862,37 +855,51 @@ static Result mvd_render_step(void *arg)
     return R_FAILED(r) ? r : (Result)cmd[1];
 }
 
+/* Only the producer advances the tail. The consumer may retire frames during
+ * IPC, but head + count stays constant. Never write the last submitted GPU
+ * slot, even when the ring wraps and FrameBegin keeps declining submissions. */
+static mvd_output mvd_poll_slot(void *arg, int offset)
+{
+    vp_ctx *c = arg;
+    if (render_interrupted(c)) return MVD_ABORTED;
+    mvd_target(c, offset);
+    mvd_mark(c);
+    if (!mvd_set_out(c)) return MVD_ABORTED;
+    Result r = MVD_STATUS_BUSY;
+    int picture = mvd_poll_picture(c, render_interrupted, mvd_render_step, mvd_written, &r);
+    if (render_interrupted(c)) return MVD_ABORTED;
+    if (picture) {
+        if (r != MVD_STATUS_BUSY) return MVD_PICTURE;
+        c->mvd_busy_output++;
+        return MVD_BUSY_PICTURE;
+    }
+    if (r == MVD_STATUS_BUSY) {
+        state_store(&c->fatal, MVD_STALLED);
+        vp_log("MVD render stayed busy; stopping before reusing its output slot");
+        return MVD_ABORTED;
+    }
+    if (r != MVD_STATUS_OK && r != 0) {
+        c->last_rr = r;
+        if (c->render_fail++ < 5) vp_log("mvd render failed %08lx", r);
+        return MVD_ABORTED;
+    }
+    return MVD_EMPTY;
+}
+
 static int mvd_render_one(vp_ctx *c)
 {
     if (render_interrupted(c)) return 0;
-    mvd_target(c);
-    u8 *dst = c->mvd_out;
-    c->mvd_render_index ^= 1;
-    c->mvd_out = c->mvd_render_buffer[c->mvd_render_index];
-    mvd_mark(c);
-    if (!mvd_set_out(c)) return 0;
-    Result r = MVD_STATUS_BUSY;
-    int picture = mvd_poll_picture(c, render_interrupted, mvd_render_step, mvd_written, &r);
-    if (render_interrupted(c)) return 0;
-    if (picture) {
-        /* Publish a CPU copy. The GPU never reads the MVD's private target
-         * when the service reports BUSY after writing output. */
-        size_t bytes = (size_t)c->src_w * c->src_h * 2;
-        svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)c->mvd_out, bytes);
-        memcpy(dst, c->mvd_out, bytes);
-        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)dst, bytes);
-        c->mvd_out = dst;
-        if (r == MVD_STATUS_BUSY) c->mvd_busy_output++;
-    } else if (r == MVD_STATUS_BUSY) {
-        state_store(&c->fatal, MVD_STALLED);
-        vp_log("MVD render stayed busy; stopping before reusing its output slot");
-    } else if (r != MVD_STATUS_OK && r != 0) {
-        c->last_rr = r;
-        if (c->render_fail++ < 5) vp_log("mvd render failed %08lx", r);
+    if (!mvd_next_picture(c, &c->lookahead, mvd_poll_slot)) {
+        /* Failed confirmation leaves ownership uncertain. Do not reuse a
+         * BUSY destination until reset, even for an unexpected IPC error. */
+        if (c->lookahead == MVD_ABORTED && !render_interrupted(c)) worker_fail(c);
+        return 0;
     }
-    return picture;
+    mvd_target(c, 0);
+    return 1;
 }
-/* copy the picture in mvd_out into the display queue (waits for a free slot); 0 = quit/seek */
+
+/* Publish the completed ring slot, then wait for two writable destinations. */
 static int mvd_emit(vp_ctx *c)
 {
     state_store(&c->dphase, 6);
@@ -921,7 +928,7 @@ static int mvd_emit(vp_ctx *c)
      * them (the audio has its own thread) */
     for (;;) {
         LightLock_Lock(&c->lock);
-        int full = c->r_count >= c->nslot - 1;
+        int full = c->r_count >= c->nslot - 2;
         LightLock_Unlock(&c->lock);
         if (!full || state_load(&c->quit) || seek_pending(c)) break;
         svcSleepThread(3000000);
@@ -1071,7 +1078,7 @@ static void video_decode(vp_ctx *c, AVPacket *p)
             worker_fail(c);
             return;
         }
-        mvd_target(c);
+        mvd_target(c, 0);
         mvd_mark(c);
         state_store(&c->dphase, 4);
         if (!mvd_set_out(c)) return;
@@ -1192,6 +1199,7 @@ static int reset_mvd(vp_ctx *c)
     c->need_key = 1;
     c->drain = 0;
     c->eof_drained = 0;
+    c->lookahead = MVD_UNPOLLED;
     state_store(&c->dphase, 0);
     return 1;
 }
@@ -1259,7 +1267,7 @@ static void decoder_thread(void *arg)
         int did = 0;
         if (c->vidx >= 0 && c->mvd_ok) {
             LightLock_Lock(&c->lock);
-            int room = c->r_count < c->nslot - 1;
+            int room = c->r_count < c->nslot - 2;
             LightLock_Unlock(&c->lock);
             if (room) {
                 AVPacket *p = pq_pop(c, &c->vq);
@@ -1309,7 +1317,7 @@ static void decoder_thread(void *arg)
             if (state_load(&c->reader_eof) && !state_load(&c->decoder_done)) {
                 LightLock_Lock(&c->lock);
                 int empty = !c->vq.count;
-                int room = c->vidx < 0 || c->r_count < c->nslot - 1;
+                int room = c->vidx < 0 || c->r_count < c->nslot - 2;
                 LightLock_Unlock(&c->lock);
                 if (empty && room) {
                     if (state_load(&c->key_wait)) { worker_fail(c); break; }
@@ -1407,13 +1415,16 @@ static int gpu_draw(vp_ctx *c, int slot, double pts)
     C2D_TargetClear(c->target, C2D_Color32(0, 0, 0, 255));
     C2D_SceneBegin(c->target);
     float sx = (float)c->vis_w / c->pic_w, sy = (float)c->vis_h / c->pic_h;
-    /* plain bilinear filtering only looks at 2x2 source pixels per screen pixel: shrinking 2-3x
-     * that aliases (grain and dark gradients turn into dotted patterns). Average four bilinear
-     * taps half a source pixel apart instead (~3x3 pixel footprint, like a small box filter). */
-    int taps = (sx < 0.9f || sy < 0.9f) ? 4 : 1;
+    /* Citro2D uses a 400-unit canvas even on the 800-pixel target.
+     * Average two bilinear samples only along axes that actually shrink.
+     * At 720p in wide mode, 640 -> 800 needs no horizontal low-pass,
+     * but 352 -> 224 still needs the vertical pair to avoid aliasing. */
+    int nx = sx * (c->scr_w / TOP_W) < 0.9f ? 2 : 1;
+    int ny = sy < 0.9f ? 2 : 1;
+    int taps = nx * ny;
     for (int k = 0; k < taps; k++) {
-        float dx = taps > 1 ? ((k & 1) ? 0.5f : -0.5f) * sx : 0;
-        float dy = taps > 1 ? ((k & 2) ? 0.5f : -0.5f) * sy : 0;
+        float dx = nx == 2 ? ((k & 1) ? 0.5f : -0.5f) * sx : 0;
+        float dy = ny == 2 ? ((k & nx) ? 0.5f : -0.5f) * sy : 0;
         C2D_ImageTint tint;
         C2D_AlphaImageTint(&tint, 1.0f / (k + 1));    /* running average: 1, 1/2, 1/3, 1/4 */
         int n = 0;
@@ -1614,6 +1625,7 @@ static int do_seek(vp_ctx *c, double target)
     late_set(c, 0); c->catching_up = 0; c->last_key_scan = 0;
     c->drain = 0;
     c->eof_drained = 0;
+    c->lookahead = MVD_UNPOLLED;
     state_store(&c->decoder_done, 0);
     state_store(&c->audio_done, 0);
     c->audio_timed = 0;
@@ -2238,8 +2250,6 @@ out:
         threadFree(cleanup);
     }
     if (c->mvd_in) linearFree(c->mvd_in);
-    for (unsigned i = 0; i < 2; i++)
-        if (c->mvd_render_buffer[i]) linearFree(c->mvd_render_buffer[i]);
     if (vp_debug && c->nsig == SIG_N)
         for (int i = 0; i < SIG_N; i++) {
             char h[40];
