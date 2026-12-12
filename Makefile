@@ -49,6 +49,8 @@ $(OUT)/ani3ds.cia: $(OUT)/ani3ds.elf $(OUT)/ani3ds.smdh $(OUT)/ani3ds.bnr $(OUT)
 
 linux-test:
 	@mkdir -p $(OUT)
+	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-retry-test test/test_download_retry.c
+	$(OUT)/download-retry-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-pack-test test/test_download_pack.c src/download_pack.c -lz
 	$(OUT)/download-pack-test
 	gcc -O1 -g -Wall -Wextra -Isrc -o $(OUT)/download-index-test test/test_download_index.c -lz

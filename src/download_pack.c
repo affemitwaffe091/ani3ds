@@ -1,5 +1,6 @@
 #include "download_pack.h"
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -77,23 +78,31 @@ int pack_append(download_pack *p,uint32_t id,const void *data,FILE *spill,uint32
 {
     if(p->bad||id>=p->n||p->entry[id].size||!size||size>PACK_RESOURCE_LIMIT||size>PACK_LIMIT-p->total)return -1;
     int tr=id>=p->video_end;FILE *f=p->media[tr];
+    const char *op="missing media file";errno=0;
     if(!f)goto fail;
     if(spill){
+        op="spill buffer allocation";
         unsigned char *buf=malloc(128*1024);if(!buf)goto fail;
-        uint32_t left=size;int ok=!fseek(spill,0,SEEK_SET);
-        while(ok&&left){size_t k=left<128*1024?left:128*1024;ok=read_exact(spill,buf,k)&&write_exact(f,buf,k);left-=k;}
-        free(buf);if(!ok)goto fail;
-    }else if(!data||!write_exact(f,data,size))goto fail;
-    /* Flush payload before recording its position. Only a single writer
-     * accesses these streams. The journal is tiny and flushed in batches. */
-    if(fflush(f)||ferror(f))goto fail;
+        uint32_t left=size;op="spill seek";int ok=!fseek(spill,0,SEEK_SET);
+        while(ok&&left){
+            size_t k=left<128*1024?left:128*1024;
+            op="spill read";ok=read_exact(spill,buf,k);
+            if(ok){op="media write";ok=write_exact(f,buf,k);}
+            left-=k;
+        }
+        int saved=errno;free(buf);errno=saved;if(!ok)goto fail;
+    }else{
+        op="media write";if(!data||!write_exact(f,data,size))goto fail;
+    }
+    op="media flush";if(fflush(f)||ferror(f))goto fail;
     uint32_t rec[4]={id,p->end[tr],size,0};rec[3]=crc(rec,12);
-    if(!write_exact(p->index,rec,sizeof rec))goto fail;
-    if((p->count%16)==15&&fflush(p->index))goto fail;
+    op="journal write";if(!write_exact(p->index,rec,sizeof rec))goto fail;
+    op="journal flush";if((p->count%16)==15&&fflush(p->index))goto fail;
     p->entry[id]=(pack_entry){p->end[tr],size};p->end[tr]+=size;p->count++;p->total+=size;
     return 0;
-fail:p->bad=1;return -1;
+fail:p->bad=1;p->error_op=op;p->error_no=errno;p->error_id=id;return -1;
 }
+
 int pack_complete(const char *dir,uint32_t n,uint64_t total)
 {
     FILE *f=open_file(dir,"pack.idx","rb");if(!f)return 0;

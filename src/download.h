@@ -21,6 +21,8 @@ typedef struct {
     unsigned bytes_live; /* atomic, capped by 2 GiB limit */
     int cancel, done, percent, phase, result, sub_missing;
     char error[160];
+    int retry_sd, rate_limited, retry_after;
+    int retry_seconds; /* atomic countdown, zero outside recovery */
 } download_job;
 void download_entry_init(download_entry *e, const anime_t *a, const char *ep,
                          const char *mode, const char *lang);

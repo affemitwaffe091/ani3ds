@@ -71,6 +71,8 @@ write, unjournaled tail data is overwritten on resumption.
 
 ### Queue and playback
 
+Packed SD write or close failures automatically retry up to three times after a 10-second delay, retaining committed segments. The countdown is cancellable and downloads can continue with the lid closed. HLS segment HTTP 429 responses stop the workers; a known Retry-After of up to five minutes is respected, otherwise manual retry is required and the queue pauses rather than moving to the next episode.
+
 Partial HLS downloads use a compact manifest-bound resume index. On resumption, Ani3DS reads directory entries in batches and matches saved sizes; missing, changed-size or unindexed files are checked or fetched again. The index is saved after the transfer workers stop, so an interrupted index write cannot make an incomplete file appear complete. Renewed CDN URLs still require the existing media sample checks.
 
 - Tap **Download** on the episode page to choose one episode or all remaining episodes (with confirmation). **X** scans subtitle availability and **Y** opens episode details, as before.

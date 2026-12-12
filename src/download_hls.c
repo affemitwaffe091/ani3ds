@@ -36,7 +36,7 @@ typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
     char dir[160]; LightLock lock;
     uint32_t *sizes; /* each worker owns its assigned slot until join */
-    int next, done, failed, unsupported; char error[128];
+    int next, done, failed, unsupported, rate_limited, retry_after; char error[128];
     download_pack pack;
     LightLock submit_lock;
     LightEvent writer_ready,writer_done;
@@ -312,6 +312,8 @@ static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
         CURLcode rc=curl_easy_perform(curl);
         long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
         curl_off_t expected=-1;curl_easy_getinfo(curl,CURLINFO_CONTENT_LENGTH_DOWNLOAD_T,&expected);
+        curl_off_t after=0;
+        if(status==429)curl_easy_getinfo(curl,CURLINFO_RETRY_AFTER,&after);
         curl_easy_reset(curl);curl_slist_free_all(headers);
         f=s.f;
         int ok=!f||(!fflush(f)&&!ferror(f));
@@ -332,6 +334,16 @@ static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
         }
         __atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);
 
+        if(status==429){
+            LightLock_Lock(&p->lock);
+            /* Missing/long Retry-After wins over a shorter concurrent reply. */
+            int delay=after>0&&after<=300?(int)after:0;
+            if(!p->rate_limited||!delay||(p->retry_after&&delay>p->retry_after))p->retry_after=delay;
+            p->rate_limited=1;
+            __atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);
+            LightLock_Unlock(&p->lock);
+            return -1;
+        }
         if(stopped(p))return -2;
         if(invalid)return UNSUPPORTED;
         if(status==401||status==403||status==404)break;
@@ -676,16 +688,24 @@ int download_hls(download_job *j,const source_t *source)
         p.writer_stop=1;LightEvent_Signal(&p.writer_ready);
         threadJoin(p.writer,U64_MAX);threadFree(p.writer);p.writer=NULL;
         int bad=p.pack.bad;
+        if(bad)app_log("download: packed failure %s, errno=%d, segment=%lu, committed=%lu",
+            p.pack.error_op?p.pack.error_op:"unknown",p.pack.error_no,
+            (unsigned long)p.pack.error_id+1,(unsigned long)p.pack.count);
         for(int i=0;i<2;i++)if(p.pack.media[i]){
-            if(fclose(p.pack.media[i]))bad=1;
+            if(fclose(p.pack.media[i])){bad=1;app_log("download: media close track=%d errno=%d",i,errno);}
             p.pack.media[i]=NULL;
         }
-        if(p.pack.index){if(fclose(p.pack.index))bad=1;p.pack.index=NULL;}
-        if(bad){p.failed=1;snprintf(p.error,sizeof p.error,"Packed SD write failed");}
+        if(p.pack.index){if(fclose(p.pack.index)){bad=1;app_log("download: journal close errno=%d",errno);}p.pack.index=NULL;}
+        if(bad){j->retry_sd=1;p.failed=1;snprintf(p.error,sizeof p.error,"Packed SD write failed");}
     }else save_resume(&p,digest);
     app_log("download: %d resources, %u new bytes in %lums", p.done,
         __atomic_load_n(&j->bytes_live,__ATOMIC_ACQUIRE)-total,(unsigned long)(osGetTime()-transfer_start));
-    if(p.unsupported&&!cancelled(j)){ret=UNSUPPORTED;goto out;}
+    if(p.rate_limited){
+        j->rate_limited=1;j->retry_after=p.retry_after;
+        app_log("download: HTTP 429; retry-after=%d s (0=manual)",p.retry_after);
+        snprintf(j->error,sizeof j->error,"HTTP 429: provider rate limit");goto out;
+    }
+    if(p.unsupported&&!j->retry_sd&&!cancelled(j)){ret=UNSUPPORTED;goto out;}
     if(!cancelled(j)&&!p.failed&&p.done==plan.n){
         int height=0;
         char path[192];snprintf(path,sizeof path,"%s/index.m3u8",p.dir);

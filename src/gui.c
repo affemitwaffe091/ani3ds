@@ -872,6 +872,10 @@ static bool queue_reap(void)
         toast(g_qjob.sub_missing?"Saved (subtitles unavailable)":"Episode downloaded",0);
     }else if(__atomic_load_n(&g_qjob.cancel,__ATOMIC_ACQUIRE)){
         g_queue[i].failed=0;queue_persist();
+    }else if(g_qjob.rate_limited){
+        /* Do not immediately hammer the provider with the next episode. */
+        g_queue[i].failed=1;g_qpaused=1;queue_persist();save_config();
+        toast("HTTP 429: queue paused; retry later",1);
     }else{
         u32 wifi=0;
         if(R_SUCCEEDED(ACU_GetWifiStatus(&wifi))&&!wifi)g_queue[i].failed=0;
@@ -1066,8 +1070,8 @@ static void ask_download_delete(int i)
 static void queue_toggle(void)
 {
     g_qpaused=!g_qpaused;
-    save_config();
     if(g_qpaused)queue_cancel_worker();
+    save_config();
     toast(g_qpaused?"Download queue paused":"Download queue resumed",0);
 }
 static void ask_bulk(void)
@@ -1532,7 +1536,9 @@ static void bot_downloads(void)
         char desc[112];
         if(!q)snprintf(desc,sizeof desc,"Ep %s / %s %.8s / %dp / %.1f MB",e->ep,e->mode,e->lang,e->height,e->bytes/1000000.0);
         else if(i==g_qactive){
-            if(g_qpercent>=100)snprintf(desc,sizeof desc,"Ep %s / Finalizing...",e->ep);
+            int retry=__atomic_load_n(&g_qjob.retry_seconds,__ATOMIC_ACQUIRE);
+            if(retry>0)snprintf(desc,sizeof desc,"Ep %s / Retrying in %ds...",e->ep,retry);
+            else if(g_qpercent>=100)snprintf(desc,sizeof desc,"Ep %s / Finalizing...",e->ep);
             else if(g_qpercent>=0)snprintf(desc,sizeof desc,"Ep %s / %d%% / %.2f MB/s",e->ep,g_qpercent,g_qspeed/1000000.0);
             else snprintf(desc,sizeof desc,"Ep %s / Finding stream...",e->ep);
             gx_rect(20,y+HROW_H-11,BOT_W-76,3,RGB(C_BG));
@@ -1818,7 +1824,9 @@ static void render(void)
             int q=g_dsel<g_nqueue;
             download_entry *e=q?&g_queue[g_dsel].entry:&g_downloads[g_dsel-g_nqueue];
             char note[120];
-            if(q&&g_dsel==g_qactive)snprintf(note,sizeof note,"Ep %s / %.1f MB / %.2f MB/s",e->ep,g_qbytes/1000000.0,g_qspeed/1000000.0);
+            if(q&&g_dsel==g_qactive&&__atomic_load_n(&g_qjob.retry_seconds,__ATOMIC_ACQUIRE)>0)
+                snprintf(note,sizeof note,"Ep %s / Retrying in %ds",e->ep,__atomic_load_n(&g_qjob.retry_seconds,__ATOMIC_ACQUIRE));
+            else if(q&&g_dsel==g_qactive)snprintf(note,sizeof note,"Ep %s / %.1f MB / %.2f MB/s",e->ep,g_qbytes/1000000.0,g_qspeed/1000000.0);
             else if(q)snprintf(note,sizeof note,"Ep %s / %s / X %s queue",e->ep,g_queue[g_dsel].failed?"Failed":"Queued",g_qpaused?"resume":"pause");
             else {
                 anime_t a={0};

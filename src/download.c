@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <errno.h>
 #include "download.h"
+#include "download_retry.h"
 #include "net.h"
 #include "vp.h"
 #include "app.h"
@@ -21,9 +22,8 @@ static void progress(void *arg, int percent)
     __atomic_store_n(&j->percent,percent,__ATOMIC_RELEASE);
 }
 
-void download_run(void *arg)
+static void download_attempt(download_job *j)
 {
-    download_job *j = arg;
     download_entry *e = &j->entry;
     source_t *sources = NULL;
     int n = 0;
@@ -32,7 +32,7 @@ void download_run(void *arg)
     download_path(e,"mp4",video,sizeof video);
     download_path(e,"vtt",sub,sizeof sub);
     j->result = -1;
-    if (download_exists(e)) { snprintf(j->error,sizeof j->error,"Already downloaded"); __atomic_store_n(&j->done,1,__ATOMIC_RELEASE); return; }
+    if (download_exists(e)) { snprintf(j->error,sizeof j->error,"Already downloaded"); return; }
     mkdir(DOWNLOAD_DIR,0777);
     char abandoned[160];
     download_path(e,"meta",abandoned,sizeof abandoned); remove(abandoned);
@@ -119,11 +119,38 @@ void download_run(void *arg)
     download_remove_cache(e);
     j->result=0;
 done:
+    if(j->result && strstr(j->error,"HTTP 429"))j->rate_limited=1;
     if (j->result) {
         remove(part); remove(sub);
         if (cancelled(j)) snprintf(j->error,sizeof j->error,"Download cancelled");
     }
     app_log("download: %s (%s)", j->result?"failed":"complete",j->result?j->error:e->key);
     ani_sources_free(sources,n>0?n:0);
+}
+
+void download_run(void *arg)
+{
+    download_job *j=arg;
+    for(int attempts=0;;attempts++){
+        j->retry_sd=j->rate_limited=j->retry_after=0;
+        j->sub_missing=0;j->error[0]=0;
+        __atomic_store_n(&j->phase,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&j->percent,-1,__ATOMIC_RELEASE);
+        __atomic_store_n(&j->bytes_live,0,__ATOMIC_RELEASE);
+        if(cancelled(j)){j->result=-1;break;}
+        download_attempt(j);
+        int delay=j->result?download_retry_delay(attempts,cancelled(j),j->retry_sd,j->rate_limited,j->retry_after):0;
+        if(!delay)break;
+        app_log("download: automatic retry %d/%d in %d s (%s)",attempts+1,DOWNLOAD_RETRY_MAX,delay,j->rate_limited?"HTTP 429":"packed SD error");
+        __atomic_store_n(&j->phase,0,__ATOMIC_RELEASE);
+        u64 until=osGetTime()+(u64)delay*1000;
+        while(!cancelled(j)){
+            u64 now=osGetTime();if(now>=until)break;
+            __atomic_store_n(&j->retry_seconds,(int)((until-now+999)/1000),__ATOMIC_RELEASE);
+            svcSleepThread(100000000LL);
+        }
+        __atomic_store_n(&j->retry_seconds,0,__ATOMIC_RELEASE);
+        if(cancelled(j)){snprintf(j->error,sizeof j->error,"Download cancelled");break;}
+    }
     __atomic_store_n(&j->done,1,__ATOMIC_RELEASE);
 }

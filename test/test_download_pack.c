@@ -1,8 +1,12 @@
+#define _GNU_SOURCE
+#include <errno.h>
 #include "download_pack.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+static ssize_t fail_write(void *cookie,const char *buf,size_t n)
+{(void)cookie;(void)buf;(void)n;errno=EIO;return -1;}
 int main(void)
 {
     char dir[]="/tmp/ani3ds-pack-XXXXXX";assert(mkdtemp(dir));
@@ -13,6 +17,17 @@ int main(void)
     assert(!pack_open(&p,dir,digest,4,2,1,1));
     assert(!pack_append(&p,1,a,NULL,sizeof a));
     assert(!pack_append(&p,2,b,NULL,sizeof b));
+    /* Simulate an actual failed write callback after two successful commits.
+     * Recovery must retain the journal prefix and never publish the failed ID. */
+    assert(!fclose(p.media[0]));
+    p.media[0]=fopencookie(NULL,"w",(cookie_io_functions_t){.write=fail_write});
+    assert(p.media[0]);
+    assert(pack_append(&p,0,b,NULL,sizeof b)<0);
+    assert(p.bad&&p.error_op&&p.error_no==EIO&&p.error_id==0);
+    assert(p.count==2&&!p.entry[0].size);
+    assert(pack_close(&p)<0);
+    assert(!pack_open(&p,dir,digest,4,2,0,1));
+    assert(p.count==2&&!p.entry[0].size);
     assert(!pack_close(&p));
     char path[256];snprintf(path,sizeof path,"%s/pack.idx",dir);
     FILE *f=fopen(path,"ab");assert(f);fputs("torn",f);fclose(f);

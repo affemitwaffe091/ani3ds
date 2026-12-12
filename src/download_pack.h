@@ -11,6 +11,9 @@ typedef struct {
     pack_entry *entry;
     uint32_t n,video_end,end[2],count,total;
     int bad;
+    const char *error_op;
+    int error_no;
+    uint32_t error_id;
 } download_pack;
 /* Journal records are written only after the media write has succeeded.
  * A torn final record or unjournaled tail is ignored on recovery. */
