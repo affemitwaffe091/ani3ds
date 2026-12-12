@@ -95,7 +95,7 @@ static void scr_show(scr_t *s, float a, float b, float view)
 
 /* ------------------------------------------------------------ touch targets of the last frame */
 enum { H_NONE, H_TAB, H_CARD, H_RETRY, H_SBAR, H_RES, H_HIST, H_HDEL, H_SET, H_BACK, H_PLAY, H_MODE, H_EP,
-       H_RANGE, H_YES, H_NO, H_PANEL, H_SUBSCAN, H_DOWNLOAD, H_DL_PLAY, H_DL_DELETE, H_DL_PAUSE };
+       H_RANGE, H_YES, H_NO, H_PANEL, H_SUBSCAN, H_DOWNLOAD, H_DL_PLAY, H_DL_DELETE, H_DL_PAUSE, H_DL_ONE, H_DL_ALL };
 typedef struct { short x, y, w, h, id; int a; } hit_t;
 static hit_t g_hits[220];
 static int g_nhits;
@@ -128,7 +128,7 @@ static void toast(const char *m, int bad)
     g_dirty = 1;
 }
 
-enum { M_NONE, M_EXIT, M_HDEL, M_DL_DELETE, M_DL_BULK };
+enum { M_NONE, M_EXIT, M_HDEL, M_DL_DELETE, M_DL_BULK, M_DL_CHOOSE };
 static int g_modal, g_modal_arg;
 static char g_modal_text[200];
 
@@ -966,11 +966,10 @@ static void queue_add_range(int all)
 }
 static void download_selected(void)
 {
-    if(g_show_st!=2||g_esel>=g_neps)return;
-    download_entry e;
-    int i=selected_download(&e);
-    if(i>=0){offline_selected(i);return;}
-    queue_add_range(0);
+    if(g_show_st!=2||g_esel<0||g_esel>=g_neps)return;
+    char msg[120];
+    snprintf(msg,sizeof msg,"Download from episode %s at up to %dp",g_eps[g_esel].num,g_dl_quality);
+    modal(M_DL_CHOOSE,0,msg);
 }
 static void queue_row_play(int i)
 {
@@ -1214,8 +1213,8 @@ static void top_settings(void)
     static const char *const help[] = {
         "Browsing", "A open, B back, L / R tabs, X search",
         "", "Touch twice to open; drag to scroll. SELECT: classic interface",
-        "Anime page", "A play, X download, Y queue remaining, ZL details",
-        "", "SCAN checks subtitle language. Green dot = downloaded.",
+        "Anime page", "A play, X scan subtitles, Y details",
+        "", "Tap Download for one or remaining episodes. Green dot = saved.",
         "", "Current/unfinished episodes are checked. Change language, then scan again.",
         "Playback", "A pause, B stop, Left / Right 10 s, L / R 1 min, X next",
         "", "Y subtitles, Up / Down size, START seek, SELECT lower screen",
@@ -1430,7 +1429,7 @@ static void bot_downloads(void)
     float top=TAB_H+27, y0=top+6-g_dl_sy.v;
     if(!queue_count()){
         gx_text_c(BOT_W/2,100,S_BODY,RGB(C_SUB),"No downloaded episodes");
-        gx_text_c(BOT_W/2,122,S_SMALL,RGB(C_DIM),"X on an episode to download");
+        gx_text_c(BOT_W/2,122,S_SMALL,RGB(C_DIM),"Tap Download on an episode");
     }
     for(int i=0;i<queue_count();i++){
         float y=y0+i*HROW_H;
@@ -1651,14 +1650,30 @@ static void overlays(void)
         gx_text_fit(x + 14, y + 6, S_SMALL, RGB(C_TEXT), g_toast, w - 28);
         g_anim = 1;
     } else g_toast[0] = 0;
+    if (g_modal==M_DL_CHOOSE) {
+        gx_rect(0,0,BOT_W,SCR_H,RGBA(0x000000,170));
+        gx_rrect(24,38,BOT_W-48,164,12,RGB(C_PANEL2));
+        gx_text_wrap(40,49,S_BODY,RGB(C_TEXT),g_modal_text,BOT_W-80,2);
+        gx_rrect(40,88,BOT_W-80,30,12,RGB(C_ACC));
+        gx_text_c(BOT_W/2,95,S_BODY,RGB(C_TEXT),"Selected episode");
+        gx_rrect(40,124,BOT_W-80,30,12,RGB(C_PANEL));
+        gx_text_c(BOT_W/2,131,S_BODY,RGB(C_TEXT),"All remaining episodes");
+        gx_rrect(40,160,BOT_W-80,28,12,RGB(C_PANEL));
+        gx_text_c(BOT_W/2,166,S_BODY,RGB(C_TEXT),"Cancel");
+        g_nhits=0;
+        hit(40,88,BOT_W-80,30,H_DL_ONE,0);
+        hit(40,124,BOT_W-80,30,H_DL_ALL,0);
+        hit(40,160,BOT_W-80,28,H_NO,0);
+        return;
+    }
     if (g_modal) {
         gx_rect(0, 0, BOT_W, SCR_H, RGBA(0x000000, 170));
         gx_rrect(24, 64, BOT_W - 48, 112, 12, RGB(C_PANEL2));
         gx_text_wrap(40, 78, S_BODY, RGB(C_TEXT), g_modal_text, BOT_W - 80, 3);
         gx_rrect(40, 136, 110, 28, 14, RGB(C_ACC));
-        gx_text_c(95, 141, S_BODY, RGB(C_TEXT), "A  Yes");
+        gx_text_c(95, 141, S_BODY, RGB(C_TEXT), g_modal==M_DL_BULK?"Queue":"A  Yes");
         gx_rrect(BOT_W - 150, 136, 110, 28, 14, RGB(C_PANEL));
-        gx_text_c(BOT_W - 95, 141, S_BODY, RGB(C_TEXT), "B  No");
+        gx_text_c(BOT_W - 95, 141, S_BODY, RGB(C_TEXT), g_modal==M_DL_BULK?"Cancel":"B  No");
         g_nhits = 0;   /* only the dialog takes taps */
         hit(40, 136, 110, 28, H_YES, 0);
         hit(BOT_W - 150, 136, 110, 28, H_NO, 0);
@@ -1914,6 +1929,12 @@ static void tap(int x, int y)
     case H_BACK: show_close(); break;
     case H_PLAY: play_selected(); break;
     case H_DOWNLOAD: download_selected(); break;
+    case H_DL_ONE:
+        if(g_modal==M_DL_CHOOSE){g_modal=M_NONE;queue_add_range(0);}
+        break;
+    case H_DL_ALL:
+        if(g_modal==M_DL_CHOOSE)ask_bulk();
+        break;
     case H_DL_PLAY:
         if (g_dsel==a) queue_row_play(a); else g_dsel=a;
         break;
@@ -2055,9 +2076,8 @@ static void keys_show(u32 k)
     if (k & KEY_R) e = g_erange + ep_page_size() < g_neps ? g_erange + ep_page_size() : e;
     if (k & KEY_L) e = g_erange >= ep_page_size() ? g_erange - ep_page_size() : e;
     if (e != g_esel && e >= 0 && e < g_neps) ep_select(e, 1);
-    if (k & KEY_ZL) { g_panel = !g_panel; g_dirty = 1; }
-    if (k & KEY_Y) ask_bulk();
-    if (k & KEY_X) download_selected();
+    if (k & KEY_Y) { g_panel = !g_panel; g_dirty = 1; }
+    if (k & KEY_X) scan_start();
     else if (k & KEY_A) play_selected();
 }
 
@@ -2067,7 +2087,7 @@ static void keys(u32 kd, u32 kh)
     if (!k) return;
     g_dirty = 1;
     if (g_modal) {
-        if (k & KEY_A) do_modal(1);
+        if ((k & KEY_A) && g_modal!=M_DL_CHOOSE && g_modal!=M_DL_BULK) do_modal(1);
         else if (k & (KEY_B | KEY_START)) do_modal(0);
         return;
     }

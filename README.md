@@ -38,7 +38,7 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 ## Offline downloads
 
-- Press **X** or tap **Download** on the episode page to queue one episode. Press **Y** to queue the selected episode and all remaining episodes after confirmation. **ZL** opens episode details; tap SCAN for subtitle availability.
+- Tap **Download** on the episode page to choose one episode or all remaining episodes (with confirmation). **X** scans subtitle availability and **Y** opens episode details, as before.
 - Browse while downloads run. The **Downloads** tab shows the queue, completed episodes, progress, size and current transfer speed. Press A to play a saved episode or retry a failed entry; Y deletes/cancels with confirmation. X or the Pause/Resume button pauses or resumes the queue.
 - Download settings are separate from streaming: 360p/480p/720p, 1–9 simultaneous segment transfers (default 4), and Normal/Eco power. Normal spreads transfers over the application core and the additional New 3DS core; Eco uses the application core.
 - The queue is persisted. Downloads pause before playback, resume when browsing again, and wait without Wi-Fi. On restart, completed HLS resources are reused when the manifest matches. Renewed CDN URLs are compared against a canonical playlist identity and cached samples; a changed manifest restarts safely rather than mixing encodings.
