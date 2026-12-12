@@ -25,6 +25,7 @@ static struct {
     double duration;
     u64 battery_at, last_drag;
     u8 battery, charging;
+    int battery_valid;
 } panel;
 /* Compose offscreen so the LCD never scans a half-cleared panel. */
 static u16 fb[320 * 240];
@@ -127,8 +128,24 @@ void panel_draw(const vp_state *s)
     u8 *screen = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
     if (!screen) return;
     if (osGetTime() >= panel.battery_at) {
-        PTMU_GetBatteryLevel(&panel.battery);
-        PTMU_GetBatteryChargeState(&panel.charging);
+        /* PTMU only reports 0-5 bars. Read the actual percentage from
+         * MCU instead, as Rosalina does. Never invent a percentage. */
+        u8 percent = 0;
+        Result rc = mcuHwcInit();
+        if (R_SUCCEEDED(rc)) {
+            rc = MCUHWC_GetBatteryLevel(&percent);
+            mcuHwcExit();
+        }
+        panel.battery_valid = R_SUCCEEDED(rc) && percent <= 100;
+        if (panel.battery_valid) panel.battery = percent;
+        u8 charging = 0;
+        if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&charging)))
+            panel.charging = charging != 0;
+        else panel.charging = 0;
+        if (!panel.battery_at)
+            app_log("battery: MCU %08lx, %d%%, charging=%d",
+                    (unsigned long)rc, panel.battery_valid ? panel.battery : -1,
+                    panel.charging);
         panel.battery_at = osGetTime() + 30000;
     }
     panel.duration = s->dur;
@@ -139,12 +156,22 @@ void panel_draw(const vp_state *s)
     } else text(14, 6, 154, 18, WHITE, g_show.title);
     round_box(175, 3, 91, 28, 9, g_autoskip ? ACCENT : CARD);
     center(220, 9, 14, g_autoskip ? WHITE : DIM, g_autoskip ? "Skip ON" : "Skip OFF");
-    round_box(277, 11, 26, 13, 3, DIM);
-    rect(279, 13, 22, 9, BG);
-    rect(304, 15, 2, 5, DIM);
-    for (int i = 0; i < 5 && i < panel.battery; i++)
-        rect(281+4*i, 14, 3, 7, panel.battery < 2 ? COLOR(0xff906e) : MINT);
-    if (panel.charging) center(269, 10, 13, MINT, "+");
+    u16 battery_color = panel.battery_valid && panel.battery <= 15 ?
+                        COLOR(0xff906e) : panel.charging ? MINT : DIM;
+    round_box(275, 7, 37, 21, 4, battery_color);
+    round_box(277, 9, 33, 17, 2, BG);
+    rect(313, 13, 3, 9, battery_color);
+    char battery_text[8];
+    if (panel.battery_valid)
+        snprintf(battery_text, sizeof battery_text, "%u%%", (unsigned)panel.battery);
+    else strcpy(battery_text, "--");
+    int battery_size = 13;
+    while (battery_size > 8 && width(battery_text, battery_size) > 31)
+        battery_size--;
+    center(293, 7 + (21 - battery_size)/2, battery_size,
+           panel.battery_valid && panel.battery <= 15 ? COLOR(0xff906e) : WHITE,
+           battery_text);
+    if (panel.charging) center(270, 11, 10, MINT, "+");
     char b[100];
     snprintf(b, sizeof b, "Ep %s  /  %s", panel.episode, !strcmp(g_mode,"dub") ? "Dub" : "Sub");
     text(15, 33, 99, 13, LILAC, b);

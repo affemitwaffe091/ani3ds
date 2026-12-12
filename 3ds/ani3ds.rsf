@@ -111,6 +111,7 @@ AccessControlInfo:
    - gsp::Lcd
    - hid:USER
    - ir:rst
+   - mcu::HWC
    - mvd:STD
    - ptm:sysm
    - ptm:u
@@ -132,6 +133,7 @@ SystemControlInfo:
     gsp: 0x0004013000001c02
     hid: 0x0004013000001d02
     ir: 0x0004013000003302
+    mcu: 0x0004013000001f02
     mvd: 0x0004013020004102
     ptm: 0x0004013000002202
     socket: 0x0004013000002e02
