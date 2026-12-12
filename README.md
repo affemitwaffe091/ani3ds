@@ -42,7 +42,7 @@ Select an episode in the graphical interface and tap **Download**. Ani3DS select
 
 Watch downloaded episodes from the **Saved** tab without a connection to the provider. A saved episode can also be played from its episode page. The Saved tab shows the episode, resolution, audio mode and size. Press A to play, Y to delete (with confirmation), or tap the delete icon.
 
-Downloads use 32 KiB TCP socket buffers and next-segment prefetching for selected single-rendition HLS streams, inspired by [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP). The app requests a 4 MiB socket-service pool (falls back to 2 MiB). Separate-audio streams retain the existing fetch policy. Streaming playback does not use the download-specific socket tuning or prefetch.
+Downloads use 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and next-segment prefetching for selected single-rendition HLS streams, inspired by [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP). The app requests a 4 MiB socket-service pool (falls back to 2 MiB). Separate-audio streams retain the existing fetch policy. Streaming playback does not use the download-specific socket tuning or prefetch.
 
 Downloads run in the foreground with a percentage indicator. Press B to cancel. A cancelled or failed transfer does not appear in the library. It must be restarted rather than resumed. Files are stored in `sdmc:/3ds/ani3ds/downloads/` with a 2 GiB per-file safety limit and a 256-entry library limit. Offline playback uses local subtitle files; online AniSkip timing lookup is not performed.
 

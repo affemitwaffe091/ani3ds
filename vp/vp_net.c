@@ -44,13 +44,19 @@ static s32 g_net_prio = 0x30;
 static int g_download_mode;
 void vp_net_download_mode(int enabled) { g_download_mode=enabled; }
 
-/* SpeedyFTP's hardware measurements favor 32 KiB data socket buffers.
+/* SpeedyFTP inspired the socket tuning. Repeated direct-provider HLS
+ * measurements favored a 48 KiB receive window over 32 KiB. Keep
+ * the send buffer at 32 KiB and fall back if SOC rejects 48 KiB.
  * This is independent of curl's own receive buffer and our RAM ring. */
 static int tune_socket(void *unused, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose==CURLSOCKTYPE_IPCXN) {
-        int size=32*1024;
-        setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof size);
+        int size=48*1024;
+        if (setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof size)!=0) {
+            size=32*1024;
+            setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof size);
+        }
+        size=32*1024;
         setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof size);
     }
     return CURL_SOCKOPT_OK; /* retain default on unsupported settings */
