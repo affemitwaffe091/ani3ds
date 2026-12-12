@@ -17,6 +17,7 @@ void vp_net_startup_begin(void);
 void vp_net_startup_end(void);
 const char *vp_net_startup_error(void);
 int vp_net_should_abort(void);
+int vp_net_error_count(void);
 char *vp_fetch_text(const char *url, long *status);
 void vp_log(const char *fmt, ...);
 
@@ -51,5 +52,7 @@ void vp_set_ui(const vp_ui *ui);
 
 /* Blocking: plays fullscreen on the top screen until B, the end, or an error.
  * Returns 0 when playback ran, <0 on error (err gets a short reason). */
+int vp_download(const char *url, const char *referer, const char *path, int hls, int *height,
+                void (*progress)(void *, int), void *arg, char *err, size_t errlen);
 int vp_play(const char *url, const char *referer, const char *title, char *err, size_t errlen);
 #endif

@@ -365,6 +365,7 @@ static char *hls_choose(const char *url)
     if (!aabs) { free(vuri); return NULL; }
     size_t cap = strlen(vuri) + strlen(aabs) + 512;
     char *m3u = malloc(cap);
+    if (!m3u) { free(vuri); free(aabs); return NULL; }
     snprintf(m3u, cap,
              "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"a\",DEFAULT=YES,AUTOSELECT=YES,URI=\"%s\"\n"
              "#EXT-X-STREAM-INF:BANDWIDTH=%d,AUDIO=\"a\"\n%s\n", aabs, best_bw ? best_bw : 1000000, vuri);
@@ -372,6 +373,7 @@ static char *hls_choose(const char *url)
     size_t len = strlen(m3u);
     size_t b64 = AV_BASE64_SIZE(len);
     char *out = malloc(64 + b64);
+    if (!out) { free(m3u); return NULL; }
     strcpy(out, "data:application/vnd.apple.mpegurl;base64,");
     av_base64_encode(out + strlen(out), b64, (const uint8_t *)m3u, len);
     free(m3u);
@@ -1650,6 +1652,144 @@ static void vp_av_log_cb(void *avcl, int level, const char *fmt, va_list vl)
     size_t n = strlen(b);
     while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
     if (n) vp_log("ff: %s", b);
+}
+
+/* Save the same selected HLS/MP4 stream without decoding or re-encoding.
+ * The file is not published by the caller until both streams reach EOF
+ * and the MP4 trailer has been successfully written. */
+int vp_download(const char *url, const char *referer, const char *path, int hls, int *height,
+                void (*progress)(void *, int), void *arg, char *err, size_t errlen)
+{
+    AVFormatContext *in = NULL, *out = NULL;
+    AVPacket *pkt = NULL;
+    AVDictionary *opts = NULL;
+    char *chosen = NULL;
+    char file[256];
+    int ret = -1, rc = 0, vid = -1, aud = -1;
+    int dst[2] = {-1,-1};
+    double last[2] = {0,0};
+    uint64_t count[2] = {0,0};
+    snprintf(file,sizeof file,"file:%s",path);
+    err[0]=0;
+    snprintf(vp_referer,sizeof vp_referer,"%s",referer?referer:"");
+    vp_net_set_priority(0x33);
+    av_log_set_level(vp_debug ? AV_LOG_VERBOSE : AV_LOG_ERROR);
+    av_log_set_callback(vp_debug ? vp_av_log_cb : av_log_default_callback);
+    vp_net_pool_begin();
+    vp_net_startup_begin();
+    hls = hls || strstr(url,"m3u8") != NULL;
+    if (hls) chosen = hls_choose(url);
+    if (vp_net_should_abort()) goto end;
+    in=avformat_alloc_context();
+    if (!in) { rc=AVERROR(ENOMEM); goto end; }
+    in->interrupt_callback.callback=interrupt_cb;
+    in->probesize=2*1024*1024;
+    in->max_analyze_duration=3*AV_TIME_BASE;
+    av_dict_set(&opts,"protocol_whitelist","http,https,crypto,data,file,tcp,tls",0);
+    av_dict_set(&opts,"http_persistent","0",0);
+    rc=avformat_open_input(&in,chosen?chosen:url,hls?av_find_input_format("hls"):NULL,&opts);
+    av_dict_free(&opts);
+    if (rc<0 || (rc=avformat_find_stream_info(in,NULL))<0 || vp_net_should_abort()) goto end;
+    vp_net_startup_end();
+    vid=av_find_best_stream(in,AVMEDIA_TYPE_VIDEO,-1,-1,NULL,0);
+    aud=av_find_best_stream(in,AVMEDIA_TYPE_AUDIO,-1,vid,NULL,0);
+    if (vid<0 || aud<0) { snprintf(err,errlen,"Missing video or audio"); goto end; }
+    AVCodecParameters *v=in->streams[vid]->codecpar;
+    AVCodecParameters *a=in->streams[aud]->codecpar;
+    if (v->codec_id!=AV_CODEC_ID_H264 || v->height<=0 ||
+        v->height>vp_max_h || v->height>720 || v->width>1920 ||
+        !avcodec_find_decoder(a->codec_id)) {
+        snprintf(err,errlen,"Unsupported download format or resolution"); goto end;
+    }
+    *height=v->height;
+    if (in->duration<=0) { snprintf(err,errlen,"Only finite on-demand streams can be saved"); goto end; }
+    double duration=in->duration/(double)AV_TIME_BASE;
+    double start=in->start_time==AV_NOPTS_VALUE?0:in->start_time/(double)AV_TIME_BASE;
+    rc=avformat_alloc_output_context2(&out,NULL,"mp4",file);
+    if (rc<0 || !out) goto end;
+    out->max_interleave_delta=2*AV_TIME_BASE;
+    for (unsigned i=0;i<in->nb_streams;i++)
+        if ((int)i!=vid && (int)i!=aud) in->streams[i]->discard=AVDISCARD_ALL;
+    int indices[2]={vid,aud};
+    for (int i=0;i<2;i++) {
+        AVStream *src=in->streams[indices[i]], *s=avformat_new_stream(out,NULL);
+        if (!s) { rc=AVERROR(ENOMEM); goto end; }
+        if ((rc=avcodec_parameters_copy(s->codecpar,src->codecpar))<0) goto end;
+        s->codecpar->codec_tag=0;
+        s->time_base=src->time_base;
+        s->avg_frame_rate=src->avg_frame_rate;
+        dst[i]=s->index;
+    }
+    FS_ArchiveResource sd;
+    if (R_SUCCEEDED(FSUSER_GetSdmcArchiveResource(&sd))) {
+        uint64_t free=(uint64_t)sd.sectorSize*sd.clusterSize*sd.freeClusters;
+        if (free<32*1024*1024) { snprintf(err,errlen,"Not enough free SD card space"); goto end; }
+    }
+    rc=avio_open(&out->pb,file,AVIO_FLAG_WRITE);
+    if (rc<0) goto end;
+    if ((rc=avformat_write_header(out,NULL))<0) goto end;
+    pkt=av_packet_alloc();
+    if (!pkt) { rc=AVERROR(ENOMEM); goto end; }
+    int previous=-1;
+    while (!vp_net_should_abort() && !vp_net_error_count() && (rc=av_read_frame(in,pkt))>=0) {
+        int i=pkt->stream_index==vid?0:pkt->stream_index==aud?1:-1;
+        if (i<0) { av_packet_unref(pkt); continue; }
+        AVStream *src=in->streams[pkt->stream_index];
+        if (pkt->flags&AV_PKT_FLAG_CORRUPT) {
+            snprintf(err,errlen,"Corrupted or incomplete media packet"); goto end;
+        }
+        int64_t ts=pkt->pts==AV_NOPTS_VALUE?pkt->dts:pkt->pts;
+        if (ts!=AV_NOPTS_VALUE) {
+            double at=(ts+(double)pkt->duration)*av_q2d(src->time_base)-start;
+            if (at>last[i]) last[i]=at;
+        }
+        count[i]++;
+        pkt->stream_index=dst[i];
+        av_packet_rescale_ts(pkt,src->time_base,out->streams[dst[i]]->time_base);
+        pkt->pos=-1;
+        if ((rc=av_interleaved_write_frame(out,pkt))<0) goto end;
+        if (avio_tell(out->pb)>=INT64_C(0x7f000000)) {
+            snprintf(err,errlen,"Download exceeds the 2 GiB safety limit"); goto end;
+        }
+        if (out->pb->error<0) { rc=out->pb->error; goto end; }
+        int percent=(int)(100*fmin(last[0],last[1])/duration);
+        if (percent>99) percent=99;
+        if (percent>previous) { previous=percent; if (progress) progress(arg,percent); }
+    }
+    if (vp_net_should_abort()) { snprintf(err,errlen,"Download interrupted"); goto end; }
+    if (vp_net_error_count()) {
+        snprintf(err,errlen,"A media segment failed to download; incomplete file discarded"); goto end;
+    }
+    if (rc!=AVERROR_EOF) goto end;
+    if (!count[0] || !count[1] || fmin(last[0],last[1])+fmin(2.0,duration*.03)<duration) {
+        snprintf(err,errlen,"Stream ended before the complete episode arrived"); goto end;
+    }
+    if ((rc=av_write_trailer(out))<0) goto end;
+    avio_flush(out->pb);
+    if (out->pb->error<0) { rc=out->pb->error; goto end; }
+    if ((rc=avio_closep(&out->pb))<0) goto end;
+    if (progress) progress(arg,100);
+    ret=0;
+end:
+    if (ret && !err[0]) {
+        const char *why=vp_net_startup_error();
+        if (why) snprintf(err,errlen,"%s",why);
+        else if (rc<0) av_strerror(rc,err,errlen);
+        else snprintf(err,errlen,"Download interrupted or out of memory");
+    }
+    vp_net_startup_end();
+    vp_net_abort=1;
+    av_packet_free(&pkt);
+    if (out) {
+        if (out->pb) avio_closep(&out->pb);
+        avformat_free_context(out);
+    }
+    avformat_close_input(&in);
+    av_dict_free(&opts);
+    free(chosen);
+    vp_net_pool_end();
+    vp_net_abort=0;
+    return ret;
 }
 
 int vp_play(const char *url, const char *referer, const char *title, char *err, size_t errlen)

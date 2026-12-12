@@ -23,6 +23,7 @@
 #include "overlay.h"
 #include "vp.h"
 #include "app.h"
+#include "download.h"
 #include "quality.h"
 #include "panel.h"
 
@@ -1123,6 +1124,88 @@ int play_episode(int ei, char *msg, size_t msglen)
             return g_next_req ? 1 : 0;
         }
     }
+}
+
+/* Offline library playback uses the same decoder, touch panel and resume
+ * machinery as streaming, but never resolves a provider or waits for Wi-Fi. */
+int play_download(const download_entry *entry, char *msg, size_t msglen)
+{
+    if (!download_exists(entry)) {
+        snprintf(msg,msglen,"Downloaded file missing or incomplete");
+        return -1;
+    }
+    anime_t original=g_show;
+    char original_mode[sizeof g_mode];
+    memcpy(original_mode,g_mode,sizeof g_mode);
+    memset(&g_show,0,sizeof g_show);
+    snprintf(g_show.id,sizeof g_show.id,"%s",entry->id);
+    snprintf(g_show.al,sizeof g_show.al,"%s",entry->al);
+    snprintf(g_show.title,sizeof g_show.title,"%s",entry->title);
+    snprintf(g_mode,sizeof g_mode,"%s",entry->mode);
+    episode_t e={0};
+    snprintf(e.num,sizeof e.num,"%s",entry->ep);
+    char path[160], url[180], title[260], err[160];
+    download_path(entry,"mp4",path,sizeof path);
+    snprintf(url,sizeof url,"file:%s",path);
+    snprintf(title,sizeof title,"%s - Episode %s (offline)",entry->title,entry->ep);
+    g_subs_url[0]=0;
+    subs_free(&g_subs);
+    overlay_reset();
+    download_path(entry,"vtt",path,sizeof path);
+    FILE *f=fopen(path,"rb");
+    if (f) {
+        if (!fseek(f,0,SEEK_END)) {
+            long n=ftell(f);
+            if (n>0 && n<=4*1024*1024 && !fseek(f,0,SEEK_SET)) {
+                char *buf=malloc((size_t)n+1);
+                if (buf) {
+                    if (fread(buf,1,n,f)==(size_t)n) { buf[n]=0; subs_parse(&g_subs,buf); }
+                    free(buf);
+                }
+            }
+        }
+        fclose(f);
+    }
+    int old=hist_find(&g_show);
+    double resume=old>=0 && !strcmp(g_hist[old].ep,e.num)?g_hist[old].pos:0;
+    history_update(&g_show,e.num);
+    snprintf(g_checkpoint_ep,sizeof g_checkpoint_ep,"%s",e.num);
+    g_last_checkpoint=osGetTime();
+    times=(skip_track){0}; /* no network lookup for offline playback */
+    int r=-1;
+    do {
+        g_dur=0;
+        g_pos=resume;
+        g_next_req=g_woke=g_asleep=g_reopen=0;
+        vp_wide=g_wide;
+        vp_max_h=720;
+        vp_master_text=vp_master_url=NULL;
+        vp_origin[0]=0;
+        vp_start_at=resume;
+        vp_set_ui(&g_ui);
+        video_screens(&e);
+        g_playing=1;
+        r=vp_play(url,"",title,err,sizeof err);
+        g_playing=0;
+        if (g_asleep) g_pos=g_sleep_pos;
+        checkpoint(g_pos,0);
+        vp_start_at=0;
+        if (aptShouldClose()) break;
+        gui_resume();
+        if (g_reopen || g_woke || g_asleep) {
+            resume=g_pos>1?g_pos-1:0;
+            continue;
+        }
+        if (r>=0 && (g_next_req || (g_dur>0 && g_pos>=g_dur-15))) checkpoint(0,1);
+        break;
+    } while (!aptShouldClose());
+    subs_free(&g_subs);
+    overlay_reset();
+    g_show=original;
+    memcpy(g_mode,original_mode,sizeof g_mode);
+    if (playback_config_dirty) { playback_config_dirty=0; save_config(); }
+    snprintf(msg,msglen,r<0?"Offline playback failed: %s":"Played downloaded episode %s",r<0?err:entry->ep);
+    return r<0?-1:g_next_req?1:0;
 }
 
 /* back in a menu after playing: the bottom screen is only off while a video plays */

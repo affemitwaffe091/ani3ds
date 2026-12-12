@@ -48,12 +48,19 @@ vp_net_stats_t vp_net_stats;
 #define IDLE_MAX 4
 static CURL *g_idle[IDLE_MAX];
 static int g_idle_n, g_pool_active;
+static int g_net_errors;
+int vp_net_error_count(void) { return __atomic_load_n(&g_net_errors,__ATOMIC_ACQUIRE); }
+static void net_error_record(void)
+{
+    if (!vp_net_should_abort()) __atomic_add_fetch(&g_net_errors,1,__ATOMIC_RELEASE);
+}
 static LightLock g_pool_lock;
 
 void vp_net_pool_begin(void)
 {
     LightLock_Init(&g_pool_lock);
     g_idle_n = 0;
+    __atomic_store_n(&g_net_errors,0,__ATOMIC_RELEASE);
     g_pool_active = 1;
 }
 
@@ -321,11 +328,11 @@ static int net_pause(int ms)
 int pbnet_open(const char *url, void **handle, int64_t *size)
 {
     vstream *s = calloc(1, sizeof *s);
-    if (!s) return -12;
+    if (!s) { net_error_record(); return -12; }
     s->ring = malloc(RING_SIZE);
-    if (!s->ring) { free(s); return -12; }
+    if (!s->ring) { free(s); net_error_record(); return -12; }
     s->url = strdup(url);
-    if (!s->url) { free(s->ring); free(s); return -12; }
+    if (!s->url) { free(s->ring); free(s); net_error_record(); return -12; }
     s->size = -1;
     LightLock_Init(&s->lock);
     CondVar_Init(&s->cv);
@@ -349,6 +356,7 @@ int pbnet_open(const char *url, void **handle, int64_t *size)
         }
         stop_request(s);
         free(s->ring); free(s->url); free(s);
+        net_error_record();
         return -5;
     }
     if (vp_debug) vp_log("net open %.160s -> HTTP %ld, %lld bytes", url, s->status, (long long)s->size);
@@ -386,6 +394,7 @@ int pbnet_read(void *h, unsigned char *buf, int n)
         int err = s->err;
         if (g_opening && net_tls_error(err)) g_open_tls = 1;
         LightLock_Unlock(&s->lock);
+        if (err) net_error_record();
         return err ? -5 : 0;
     }
     size_t take = (size_t)n < s->fill ? (size_t)n : s->fill;
@@ -442,6 +451,7 @@ int64_t pbnet_seek(void *h, int64_t pos)
         s->err = CURLE_RANGE_ERROR;
         s->done = s->headers = 1;
         LightLock_Unlock(&s->lock);
+        if (failed) net_error_record();
         return unsupported ? -38 : -5;
     }
     return pos;

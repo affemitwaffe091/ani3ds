@@ -36,6 +36,16 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 - Episode menu after playback: next, replay, previous, choose episode
 - The graphical player shows the battery, source resolution, display frame rate and buffered seconds. The classic player retains its detailed status view.
 
+## Offline downloads
+
+Select an episode in the graphical interface and tap **Download**. Ani3DS selects a compatible H.264 stream at or below your maximum quality setting, then saves the video and audio as MP4 without re-encoding. If a soft subtitle file is available, it is saved alongside the video. Only download media you are authorized to save.
+
+Watch downloaded episodes from the **Saved** tab without a connection to the provider. A saved episode can also be played from its episode page. The Saved tab shows the episode, resolution, audio mode and size. Press A to play, Y to delete (with confirmation), or tap the delete icon.
+
+Downloads run in the foreground with a percentage indicator. Press B to cancel. A cancelled or failed transfer does not appear in the library. It must be restarted rather than resumed. Files are stored in `sdmc:/3ds/ani3ds/downloads/` with a 2 GiB per-file safety limit and a 256-entry library limit. Offline playback uses local subtitle files; online AniSkip timing lookup is not performed.
+
+The FFmpeg build must include the MP4 muxer and AAC ADTS-to-ASC bitstream filter. The dependency build script enables both.
+
 ## Touch player
 
 In the graphical interface, tap the timeline or drag to preview a time. Release to seek once. Playback restarts near a keyframe. The five buttons below the timeline stop playback, skip back 10 seconds, pause or resume, skip forward 10 seconds and play the next episode.

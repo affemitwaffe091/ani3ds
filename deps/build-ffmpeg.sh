@@ -23,6 +23,7 @@ cd "$SRC"
   --enable-vfp --enable-armv5te --enable-armv6 --disable-debug --disable-iconv --disable-zlib --disable-bzlib --disable-lzma \
   --enable-avformat --enable-avcodec --enable-swresample --disable-avfilter \
   --enable-demuxer=hls,mpegts,mov,aac,mp3,flv,mpegtsraw \
+  --enable-muxer=mp4 --enable-bsf=aac_adtstoasc \
   --enable-parser=h264,aac,aac_latm,mpegaudio \
   --enable-decoder=h264,aac,aac_latm,mp3,mp3float,opus \
   --enable-protocol=file,crypto,data
