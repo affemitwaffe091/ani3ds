@@ -53,6 +53,8 @@ void vp_set_ui(const vp_ui *ui);
 
 /* Blocking: plays fullscreen on the top screen until B, the end, or an error.
  * Returns 0 when playback ran, <0 on error (err gets a short reason). */
+char *vp_download_variant(const char *base,const char *master,int maxq,char **audio);
+int vp_probe_local_video(const char *path,int maxq,int *height);
 int vp_download(const char *url, const char *referer, const char *path, int hls, int *height,
                 void (*progress)(void *, int), void *arg, char *err, size_t errlen);
 int vp_play(const char *url, const char *referer, const char *title, char *err, size_t errlen);

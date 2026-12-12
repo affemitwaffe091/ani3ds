@@ -287,7 +287,7 @@ static int attr_str(const char *line, const char *key, char *out, size_t cap)
  * 720p; MVD can not do 1080p) and build a small master that only
  * contains it (and its audio rendition), so ffmpeg does not probe every
  * quality level. Returns a URL to open (data: or http) or NULL = use as is. */
-static char *hls_choose(const char *url)
+static char *hls_choose_ex(const char *url, char **audio_out)
 {
     long st = 0;
     const char *base = vp_master_url && vp_master_url[0] ? vp_master_url : url;
@@ -363,6 +363,7 @@ static char *hls_choose(const char *url)
     if (!aurl[0]) return vuri;   /* audio is muxed into the variant */
     char *aabs = url_join(base, aurl);
     if (!aabs) { free(vuri); return NULL; }
+    if(audio_out){*audio_out=aabs;return vuri;}
     size_t cap = strlen(vuri) + strlen(aabs) + 512;
     char *m3u = malloc(cap);
     if (!m3u) { free(vuri); free(aabs); return NULL; }
@@ -379,6 +380,8 @@ static char *hls_choose(const char *url)
     free(m3u);
     return out;
 }
+
+static char *hls_choose(const char *url) { return hls_choose_ex(url,NULL); }
 
 static int interrupt_cb(void *u) { return vp_net_should_abort(); }
 
@@ -1657,6 +1660,42 @@ static void vp_av_log_cb(void *avcl, int level, const char *fmt, va_list vl)
 /* Save the same selected HLS/MP4 stream without decoding or re-encoding.
  * The file is not published by the caller until both streams reach EOF
  * and the MP4 trailer has been successfully written. */
+char *vp_download_variant(const char *base,const char *master,int maxq,char **audio)
+{
+    const char *oldtext=vp_master_text,*oldurl=vp_master_url;
+    int oldh=vp_max_h;
+    vp_master_text=master;vp_master_url=base;vp_max_h=maxq;
+    *audio=NULL;
+    char *r=hls_choose_ex(base,audio);
+    vp_master_text=oldtext;vp_master_url=oldurl;vp_max_h=oldh;
+    return r;
+}
+int vp_probe_local_video(const char *path,int maxq,int *height)
+{
+    char url[256];snprintf(url,sizeof url,"file:%s",path);
+    AVFormatContext *f=NULL;
+    av_log_set_level(vp_debug?AV_LOG_VERBOSE:AV_LOG_ERROR);
+    av_log_set_callback(vp_av_log_cb);
+    AVDictionary *opts=NULL;
+    av_dict_set(&opts,"protocol_whitelist","file,crypto,data",0);
+    int rc=avformat_open_input(&f,url,NULL,&opts);
+    av_dict_free(&opts);
+    if(rc>=0)rc=avformat_find_stream_info(f,NULL);
+    if(rc>=0){
+        int v=av_find_best_stream(f,AVMEDIA_TYPE_VIDEO,-1,-1,NULL,0);
+        int a=av_find_best_stream(f,AVMEDIA_TYPE_AUDIO,-1,v,NULL,0);
+        rc=-1;
+        if(v>=0&&a>=0){
+            AVCodecParameters *p=f->streams[v]->codecpar;
+            if(p->codec_id==AV_CODEC_ID_H264&&p->height>0&&p->height<=maxq&&p->width<=1920&&
+               avcodec_find_decoder(f->streams[a]->codecpar->codec_id)){
+                *height=p->height;rc=0;
+            }
+        }
+    }
+    avformat_close_input(&f);return rc;
+}
+
 int vp_download(const char *url, const char *referer, const char *path, int hls, int *height,
                 void (*progress)(void *, int), void *arg, char *err, size_t errlen)
 {
@@ -1675,7 +1714,7 @@ int vp_download(const char *url, const char *referer, const char *path, int hls,
     vp_net_set_priority(0x33);
     vp_net_download_mode(1);
     av_log_set_level(vp_debug ? AV_LOG_VERBOSE : AV_LOG_ERROR);
-    av_log_set_callback(vp_debug ? vp_av_log_cb : av_log_default_callback);
+    av_log_set_callback(vp_av_log_cb);
     vp_net_pool_begin();
     vp_net_startup_begin();
     hls = hls || strstr(url,"m3u8") != NULL;
@@ -1835,7 +1874,7 @@ int vp_play(const char *url, const char *referer, const char *title, char *err, 
     const char *path_end = url + strcspn(url, "?#");
     int is_m3u8 = path_end - url > 5 && !strncmp(path_end - 5, ".m3u8", 5);
     if (is_m3u8 || strstr(url, "m3u8")) {
-        open_url = hls_choose(url);
+        if (strncmp(url,"file:",5)) open_url = hls_choose(url);
         ifmt = av_find_input_format("hls");
     }
     if (vp_net_should_abort()) { snprintf(err, errlen, "stream opening interrupted"); goto out; }
@@ -1845,7 +1884,7 @@ int vp_play(const char *url, const char *referer, const char *title, char *err, 
     c->fmt->probesize = 2 * 1024 * 1024;
     c->fmt->max_analyze_duration = 3 * AV_TIME_BASE;
     AVDictionary *opts = NULL;
-    av_dict_set(&opts, "protocol_whitelist", "http,https,crypto,data,file,tcp,tls", 0);
+    av_dict_set(&opts, "protocol_whitelist", !strncmp(url,"file:",5)?"file,crypto,data":"http,https,crypto,data,file,tcp,tls", 0);
     /* hls would try to reuse the previous segment's connection through ffmpeg's own http
      * protocol (not built here); the fallback then leaks one stream (1.5 MB + a thread) per segment */
     av_dict_set(&opts, "http_persistent", "0", 0);

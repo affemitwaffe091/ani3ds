@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <inttypes.h>
 #include <errno.h>
+#include <unistd.h>
 
 static uint64_t hash_field(uint64_t h, const char *s)
 {
@@ -68,7 +69,7 @@ static int read_entry(const char *key, download_entry *e)
     download_path(e, "meta", path, sizeof path);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
-    int ok = read_line(f, ver, sizeof ver) && !strcmp(ver, "ANI3DS-DL1") &&
+    int ok = read_line(f, ver, sizeof ver) && (!strcmp(ver, "ANI3DS-DL1") || !strcmp(ver,"ANI3DS-DL2") || !strcmp(ver,"ANI3DS-DL3")) &&
         read_line(f,e->id,sizeof e->id) && read_line(f,e->al,sizeof e->al) &&
         read_line(f,e->title,sizeof e->title) && read_line(f,e->ep,sizeof e->ep) &&
         read_line(f,e->mode,sizeof e->mode) && read_line(f,e->lang,sizeof e->lang) &&
@@ -79,10 +80,45 @@ static int read_entry(const char *key, download_entry *e)
              e->height > 0 && e->height <= 720 && bytes > 0 &&
              (!strcmp(e->mode,"sub") || !strcmp(e->mode,"dub"));
         e->bytes = bytes;
+        if (ok && strcmp(ver,"ANI3DS-DL1")) {
+            int seg=0;
+            ok=sscanf(line,"%d %llu %d",&e->height,&bytes,&seg)==3 && seg>0 && seg<=10000;
+            e->segments=seg;
+        }
     }
     fclose(f);
-    download_path(e, "mp4", path, sizeof path);
     struct stat st;
+    if (ok && e->segments) {
+        char dir[160];
+        download_path(e,"segments",dir,sizeof dir);
+        uint64_t total=0;
+        FILE *files=NULL;
+        if(!strcmp(ver,"ANI3DS-DL3")){
+            snprintf(path,sizeof path,"%s/files.txt",dir);
+            files=fopen(path,"r");if(!files)return 0;
+        }
+        int valid=1;
+        for(int i=0;i<e->segments;i++){
+            unsigned long long bytes=0;
+            char name[24],line[64],prefix[8];
+            snprintf(prefix,sizeof prefix,"%05d.",i);
+            if(files){
+                if(!read_line(files,line,sizeof line)||sscanf(line,"%23s %llu",name,&bytes)!=2 ||
+                   strncmp(name,prefix,6) ||
+                   (strcmp(name+6,"ts")&&strcmp(name+6,"mp4")&&strcmp(name+6,"m4s")&&strcmp(name+6,"aac"))){
+                    valid=0;break;
+                }
+            }else snprintf(name,sizeof name,"%05d.ts",i);
+            snprintf(path,sizeof path,"%s/%s",dir,name);
+            if(stat(path,&st)||st.st_size<=0||!S_ISREG(st.st_mode)||(files&&bytes!=(uint64_t)st.st_size)){valid=0;break;}
+            total+=(uint64_t)st.st_size;
+        }
+        if(files){if(fgetc(files)!=EOF)valid=0;fclose(files);}
+        if(!valid)return 0;
+        snprintf(path,sizeof path,"%s/index.m3u8",dir);
+        return total==e->bytes && !stat(path,&st) && st.st_size>0;
+    }
+    download_path(e, "mp4", path, sizeof path);
     return ok && !stat(path,&st) && (uint64_t)st.st_size == e->bytes;
 }
 
@@ -107,6 +143,38 @@ int download_list(download_entry *out, int max)
     return n;
 }
 
+void download_remove_cache(const download_entry *e)
+{
+    if (!valid_key(e->key)) return;
+    char dir[160], path[512];
+    download_path(e,"segments",dir,sizeof dir);
+    DIR *d=opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de=readdir(d))) {
+        const char *n=de->d_name;
+        size_t len=strlen(n);
+        int resource=len>=8 && strspn(n,"0123456789")==5 &&
+            (!strcmp(n+5,".ts")||!strcmp(n+5,".ts.part")||
+             !strcmp(n+5,".mp4")||!strcmp(n+5,".mp4.part")||
+             !strcmp(n+5,".m4s")||!strcmp(n+5,".m4s.part")||
+             !strcmp(n+5,".aac")||!strcmp(n+5,".aac.part"));
+        if (!strcmp(n,"index.m3u8") || !strcmp(n,"index.m3u8.part") ||
+            !strcmp(n,"video.m3u8") || !strcmp(n,"video.m3u8.part") ||
+            !strcmp(n,"audio.m3u8") || !strcmp(n,"audio.m3u8.part") ||
+            !strcmp(n,"files.txt") || !strcmp(n,"files.txt.part") ||
+            !strcmp(n,"manifest") || !strcmp(n,"manifest.part") || resource) {
+            snprintf(path,sizeof path,"%s/%s",dir,n);
+            remove(path);
+        }
+    }
+    closedir(d); rmdir(dir);
+}
+int download_hls_path(const download_entry *e,char *out,size_t cap)
+{
+    return snprintf(out,cap,"%s/%s.segments/index.m3u8",DOWNLOAD_DIR,e->key)<(int)cap ? 0 : -1;
+}
+
 int download_delete(const download_entry *e)
 {
     if (!valid_key(e->key)) return -1;
@@ -115,6 +183,7 @@ int download_delete(const download_entry *e)
     if (remove(path) && errno != ENOENT) return -1;
     download_path(e,"vtt",path,sizeof path); remove(path);
     download_path(e,"meta",path,sizeof path); remove(path);
+    download_remove_cache(e);
     return 0;
 }
 
@@ -128,12 +197,80 @@ int download_publish(const download_entry *e)
     download_entry safe = *e;
     clean_line(safe.title); clean_line(safe.id); clean_line(safe.al);
     clean_line(safe.ep); clean_line(safe.lang);
-    int ok = fprintf(f,"ANI3DS-DL1\n%s\n%s\n%s\n%s\n%s\n%s\n%d %llu\n",
+    int ok = fprintf(f,"%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d %llu %d\n",
+                     safe.segments?"ANI3DS-DL3":"ANI3DS-DL1",
                      safe.id,safe.al,safe.title,safe.ep,safe.mode,safe.lang,
-                     safe.height,(unsigned long long)safe.bytes) > 0;
+                     safe.height,(unsigned long long)safe.bytes,safe.segments) > 0;
     if (fflush(f) || ferror(f)) ok = 0;
     if (fclose(f)) ok = 0;
     if (!ok || rename(temp,path)) { remove(temp); return -1; }
     return 0;
 }
 
+
+/* Queue snapshots are written before replacing the previous snapshot. The
+ * backup is recoverable if power is lost between the two FAT renames. */
+static int queue_read(const char *path, download_pending *out,int max)
+{
+    FILE *f=fopen(path,"r");
+    if (!f) return -1;
+    char line[64]; int count=0;
+    if (!read_line(f,line,sizeof line) || strcmp(line,"ANI3DS-Q1") ||
+        !read_line(f,line,sizeof line) || sscanf(line,"%d",&count)!=1 ||
+        count<0 || count>max) { fclose(f); return -1; }
+    for (int i=0;i<count;i++) {
+        download_pending *q=&out[i]; memset(q,0,sizeof *q);
+        download_entry *e=&q->entry;
+        if (!read_line(f,e->key,sizeof e->key) || !valid_key(e->key) ||
+            !read_line(f,e->id,sizeof e->id) || !e->id[0] ||
+            !read_line(f,e->al,sizeof e->al) || !read_line(f,e->title,sizeof e->title) ||
+            !read_line(f,e->ep,sizeof e->ep) || !e->ep[0] ||
+            !read_line(f,e->mode,sizeof e->mode) ||
+            (strcmp(e->mode,"sub") && strcmp(e->mode,"dub")) ||
+            !read_line(f,e->lang,sizeof e->lang) || !read_line(f,line,sizeof line) ||
+            sscanf(line,"%d %d",&q->maxq,&q->failed)!=2 ||
+            (q->maxq!=360 && q->maxq!=480 && q->maxq!=720) ||
+            (q->failed!=0 && q->failed!=1)) { fclose(f); return -1; }
+        anime_t a={0}; download_entry check;
+        snprintf(a.id,sizeof a.id,"%s",e->id); snprintf(a.al,sizeof a.al,"%s",e->al);
+        download_entry_init(&check,&a,e->ep,e->mode,e->lang);
+        if (strcmp(check.key,e->key)) { fclose(f); return -1; }
+    }
+    int ok=fgetc(f)==EOF && !ferror(f);
+    fclose(f); return ok?count:-1;
+}
+
+int download_queue_load(download_pending *out,int max)
+{
+    int n=queue_read(DOWNLOAD_DIR "/queue.txt",out,max);
+    if (n<0) n=queue_read(DOWNLOAD_DIR "/queue.bak",out,max);
+    return n<0?0:n;
+}
+
+int download_queue_save(const download_pending *items,int n)
+{
+    if (n<0 || n>DOWNLOAD_MAX) return -1;
+    mkdir(DOWNLOAD_DIR,0777);
+    FILE *f=fopen(DOWNLOAD_DIR "/queue.tmp","w");
+    if (!f) return -1;
+    int ok=fprintf(f,"ANI3DS-Q1\n%d\n",n)>0;
+    for (int i=0;i<n && ok;i++) {
+        download_entry e=items[i].entry;
+        clean_line(e.title); clean_line(e.id); clean_line(e.al); clean_line(e.ep); clean_line(e.lang);
+        ok=fprintf(f,"%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d %d\n",
+            e.key,e.id,e.al,e.title,e.ep,e.mode,e.lang,items[i].maxq,items[i].failed)>0;
+    }
+    if (fflush(f) || ferror(f)) ok=0;
+    if (fclose(f)) ok=0;
+    if (!ok) { remove(DOWNLOAD_DIR "/queue.tmp"); return -1; }
+    struct stat st;
+    if (!stat(DOWNLOAD_DIR "/queue.txt",&st)) {
+        remove(DOWNLOAD_DIR "/queue.bak");
+        if (rename(DOWNLOAD_DIR "/queue.txt",DOWNLOAD_DIR "/queue.bak")) return -1;
+    }
+    if (rename(DOWNLOAD_DIR "/queue.tmp",DOWNLOAD_DIR "/queue.txt")) {
+        rename(DOWNLOAD_DIR "/queue.bak",DOWNLOAD_DIR "/queue.txt"); return -1;
+    }
+    remove(DOWNLOAD_DIR "/queue.bak");
+    return 0;
+}

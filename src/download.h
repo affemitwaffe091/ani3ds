@@ -9,11 +9,13 @@
 typedef struct {
     char key[17], id[96], al[16], title[200], ep[16], mode[8], lang[32];
     int height;
+    int segments;
     uint64_t bytes;
 } download_entry;
 typedef struct {
     download_entry entry;
-    int maxq;
+    int maxq, parallel, eco;
+    unsigned bytes_live; /* atomic, capped by 2 GiB limit */
     int cancel, done, percent, phase, result, sub_missing;
     char error[160];
 } download_job;
@@ -24,6 +26,12 @@ int download_exists(const download_entry *e);
 int download_list(download_entry *out, int max);
 int download_publish(const download_entry *e);
 int download_delete(const download_entry *e);
+typedef struct { download_entry entry; int maxq, failed; } download_pending;
+int download_queue_load(download_pending *out, int max);
+int download_queue_save(const download_pending *items, int n);
+void download_remove_cache(const download_entry *e);
+int download_hls_path(const download_entry *e, char *out, size_t cap);
+int download_hls(download_job *j, const source_t *s);
 void download_run(void *arg);
 int play_download(const download_entry *e, char *msg, size_t msglen);
 #endif

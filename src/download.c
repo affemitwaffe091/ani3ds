@@ -76,6 +76,15 @@ void download_run(void *arg)
     vp_net_abort=0;
     __atomic_store_n(&j->phase,1,__ATOMIC_RELEASE);
     if (cancelled(j)) goto done;
+    int hr=download_hls(j,s);
+    if (hr!=-3) {
+        if (!hr) j->result=0;
+        goto done;
+    }
+    if (cancelled(j)) goto done;
+    download_remove_cache(e);
+    __atomic_store_n(&j->bytes_live,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&j->percent,-1,__ATOMIC_RELEASE);
     vp_max_h=j->maxq;
     vp_master_text=s->master;
     vp_master_url=s->final_url[0]?s->final_url:s->url;

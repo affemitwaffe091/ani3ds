@@ -38,15 +38,17 @@ Since 0.3 it has a graphical interface that works like visiting a website: the s
 
 ## Offline downloads
 
-Select an episode in the graphical interface and tap **Download**. Ani3DS selects a compatible H.264 stream at or below your maximum quality setting, then saves the video and audio as MP4 without re-encoding. If a soft subtitle file is available, it is saved alongside the video. Only download media you are authorized to save.
+- Press **X** or tap **Download** on the episode page to queue one episode. Press **Y** to queue the selected episode and all remaining episodes after confirmation. **ZL** opens episode details; tap SCAN for subtitle availability.
+- Browse while downloads run. The **Downloads** tab shows the queue, completed episodes, progress, size and current transfer speed. Press A to play a saved episode or retry a failed entry; Y deletes/cancels with confirmation. X or the Pause/Resume button pauses or resumes the queue.
+- Download settings are separate from streaming: 360p/480p/720p, 1–9 simultaneous segment transfers (default 4), and Normal/Eco power. Normal spreads transfers over the application core and the additional New 3DS core; Eco uses the application core.
+- The queue is persisted. Downloads pause before playback, resume when browsing again, and wait without Wi-Fi. On restart, completed HLS resources are reused when the manifest matches. Renewed CDN URLs are compared against a canonical playlist identity and cached samples; a changed manifest restarts safely rather than mixing encodings.
+- Finite unencrypted HLS with muxed or separate audio/video is stored locally (MPEG-TS, supported AAC and whole fMP4 resources). Other formats, including unsupported playlist tags, use the existing lossless MP4 remux fallback. That fallback restarts an unfinished episode instead of resuming individual segments.
+- Green dots identify downloaded episodes; orange dots identify queued episodes. Offline playback uses saved subtitles, where available; online AniSkip timing lookup is not performed.
+- Saved files and the queue live in `sdmc:/3ds/ani3ds/downloads/`. Legacy saved MP4 episodes remain supported. The library/queue limit is 256 entries and the per-episode safety limit is about 2 GiB.
 
-Watch downloaded episodes from the **Saved** tab without a connection to the provider. A saved episode can also be played from its episode page. The Saved tab shows the episode, resolution, audio mode and size. Press A to play, Y to delete (with confirmation), or tap the delete icon.
+The download manager retains 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and a 4 MiB socket-service pool (2 MiB fallback). The existing MP4 fallback retains its tested HLS prefetch policy. Download-specific socket settings do not change the streaming player.
 
-Downloads use 48 KiB TCP receive buffers (32 KiB fallback), 32 KiB send buffers and next-segment prefetching for selected single-rendition HLS streams, inspired by [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP). The app requests a 4 MiB socket-service pool (falls back to 2 MiB). Separate-audio streams retain the existing fetch policy. Streaming playback does not use the download-specific socket tuning or prefetch.
-
-Downloads run in the foreground with a percentage indicator. Press B to cancel. A cancelled or failed transfer does not appear in the library. It must be restarted rather than resumed. Files are stored in `sdmc:/3ds/ani3ds/downloads/` with a 2 GiB per-file safety limit and a 256-entry library limit. Offline playback uses local subtitle files; online AniSkip timing lookup is not performed.
-
-The FFmpeg build must include the MP4 muxer and AAC ADTS-to-ASC bitstream filter. The dependency build script enables both.
+Feature reference: [Miruro3DS](https://github.com/anon-uk/Miruro3DS) by anon-uk. Ani3DS implements its own queue, playlist cache, media validation and graphical controls. Socket tuning was inspired by [SpeedyFTP](https://github.com/Octoblimp/SpeedyFTP).
 
 ## Touch player
 

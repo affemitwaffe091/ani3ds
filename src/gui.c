@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <time.h>
+#include <sys/stat.h>
 #include "app.h"
 #include "download.h"
 #include "quality.h"
@@ -94,7 +95,7 @@ static void scr_show(scr_t *s, float a, float b, float view)
 
 /* ------------------------------------------------------------ touch targets of the last frame */
 enum { H_NONE, H_TAB, H_CARD, H_RETRY, H_SBAR, H_RES, H_HIST, H_HDEL, H_SET, H_BACK, H_PLAY, H_MODE, H_EP,
-       H_RANGE, H_YES, H_NO, H_PANEL, H_SUBSCAN, H_DOWNLOAD, H_DL_PLAY, H_DL_DELETE };
+       H_RANGE, H_YES, H_NO, H_PANEL, H_SUBSCAN, H_DOWNLOAD, H_DL_PLAY, H_DL_DELETE, H_DL_PAUSE };
 typedef struct { short x, y, w, h, id; int a; } hit_t;
 static hit_t g_hits[220];
 static int g_nhits;
@@ -127,7 +128,7 @@ static void toast(const char *m, int bad)
     g_dirty = 1;
 }
 
-enum { M_NONE, M_EXIT, M_HDEL, M_DL_DELETE };
+enum { M_NONE, M_EXIT, M_HDEL, M_DL_DELETE, M_DL_BULK };
 static int g_modal, g_modal_arg;
 static char g_modal_text[200];
 
@@ -308,20 +309,54 @@ static int g_legacy = -1;          /* a 0.1.x history entry waiting for its show
 static int g_hsel;
 static scr_t g_hist_sy;
 static download_entry g_downloads[DOWNLOAD_MAX];
-static int g_ndownloads, g_dsel, g_dl_active;
-static scr_t g_dl_sy;
+static int g_ndownloads, g_dsel;
+static scr_t g_dl_sy, g_set_sy;
+static download_pending g_queue[DOWNLOAD_MAX];
+static int g_nqueue, g_qloaded, g_qpaused, g_qremove;
+static int g_qactive=-1;
+static Thread g_qthread;
+static download_job g_qjob;
+static u64 g_qsample_at, g_qhold_until;
+static unsigned g_qsample_bytes, g_qbytes, g_qspeed;
+static int g_qpercent=-1;
+static int queue_count(void) { return g_nqueue+g_ndownloads; }
+static int queue_find(const download_entry *e)
+{
+    for(int i=0;i<g_nqueue;i++)if(!strcmp(e->key,g_queue[i].entry.key))return i;
+    return -1;
+}
+static void queue_persist(void)
+{
+    if(download_queue_save(g_queue,g_nqueue))toast("Could not save download queue",1);
+}
+static void queue_erase(int i)
+{
+    if(i<0||i>=g_nqueue)return;
+    memmove(g_queue+i,g_queue+i+1,(g_nqueue-i-1)*sizeof *g_queue);
+    g_nqueue--;
+    if(g_qactive>i)g_qactive--;
+    if(g_dsel>=queue_count())g_dsel=queue_count()>0?queue_count()-1:0;
+    queue_persist();g_dirty=1;
+}
+static void queue_cancel_worker(void)
+{
+    if(!g_qthread)return;
+    __atomic_store_n(&g_qjob.cancel,1,__ATOMIC_RELEASE);
+    if(__atomic_load_n(&g_qjob.phase,__ATOMIC_ACQUIRE))vp_net_abort=1;
+}
+
 
 static void downloads_refresh(void)
 {
     g_ndownloads=download_list(g_downloads,DOWNLOAD_MAX);
-    if (g_dsel>=g_ndownloads) g_dsel=g_ndownloads>0?g_ndownloads-1:0;
+    if (g_dsel>=queue_count()) g_dsel=queue_count()>0?queue_count()-1:0;
     g_dirty=1;
 }
 
 
 
 /* settings tab */
-enum { ST_MODE, ST_SUBS, ST_LANG, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_LOG, ST_UI, ST_N };
+enum { ST_MODE, ST_SUBS, ST_LANG, ST_MAXQ, ST_WIDE, ST_SUBSIZE, ST_PICS, ST_LOG, ST_UI, ST_DLQ, ST_DLPAR, ST_DLECO, ST_N };
 static int language_index(void)
 {
     for (int i = 0; i < g_nsite_langs; i++)
@@ -802,12 +837,101 @@ static int selected_download(download_entry *entry)
     return -1;
 }
 
+static void queue_reap(void)
+{
+    if(!g_qthread || !__atomic_load_n(&g_qjob.done,__ATOMIC_ACQUIRE))return;
+    if(threadJoin(g_qthread,1000000000ULL)!=0)return;
+    threadFree(g_qthread);g_qthread=NULL;
+    vp_net_abort=0;
+    int i=g_qactive, remove=g_qremove;
+    g_qactive=-1;g_qremove=0;g_qbytes=g_qspeed=0;g_qpercent=-1;
+    if(i<0||i>=g_nqueue)return;
+    if(remove){
+        download_delete(&g_queue[i].entry);queue_erase(i);
+        toast("Download cancelled",0);
+    }else if(!g_qjob.result || download_exists(&g_queue[i].entry)){
+        queue_erase(i);downloads_refresh();
+        toast(g_qjob.sub_missing?"Saved (subtitles unavailable)":"Episode downloaded",0);
+    }else if(__atomic_load_n(&g_qjob.cancel,__ATOMIC_ACQUIRE)){
+        g_queue[i].failed=0;queue_persist();
+    }else{
+        u32 wifi=0;
+        if(R_SUCCEEDED(ACU_GetWifiStatus(&wifi))&&!wifi)g_queue[i].failed=0;
+        else {g_queue[i].failed=1;toast(g_qjob.error[0]?g_qjob.error:"Download failed: A to retry",1);}
+        queue_persist();
+    }
+    g_dirty=1;
+}
+
+static void queue_tick(void)
+{
+    if(g_qthread){
+        if(!g_modal)queue_reap();
+        if(g_qthread){
+            u64 t=now_ms();
+            if(t-g_qsample_at>=500){
+                u32 wifi=0;if(R_SUCCEEDED(ACU_GetWifiStatus(&wifi))&&!wifi)queue_cancel_worker();
+                unsigned bytes=__atomic_load_n(&g_qjob.bytes_live,__ATOMIC_ACQUIRE);
+                if(!bytes && __atomic_load_n(&g_qjob.phase,__ATOMIC_ACQUIRE)){
+                    char path[160];struct stat st;
+                    download_path(&g_qjob.entry,"mp4.part",path,sizeof path);
+                    if(!stat(path,&st)&&st.st_size>0)bytes=(unsigned)st.st_size;
+                }
+                g_qspeed=g_qsample_bytes&&bytes>=g_qsample_bytes?(unsigned)((uint64_t)(bytes-g_qsample_bytes)*1000/(t-g_qsample_at)):0;
+                g_qsample_bytes=bytes;g_qbytes=bytes;g_qsample_at=t;
+                g_qpercent=__atomic_load_n(&g_qjob.percent,__ATOMIC_ACQUIRE);
+                if(!g_in_show&&g_tab==TAB_DOWNLOADS)g_dirty=1;
+            }
+        }
+        return;
+    }
+    if(g_qpaused||g_modal||now_ms()<g_qhold_until||aptShouldClose()||!g_nqueue)return;
+    u32 wifi=0;
+    if(R_FAILED(ACU_GetWifiStatus(&wifi))||!wifi)return;
+    for(int i=0;i<g_nqueue;i++){
+        if(g_queue[i].failed)continue;
+        memset(&g_qjob,0,sizeof g_qjob);
+        g_qjob.entry=g_queue[i].entry;
+        g_qjob.maxq=g_queue[i].maxq;
+        g_qjob.parallel=g_dl_parallel;g_qjob.eco=g_dl_eco;g_qjob.percent=-1;
+        g_qsample_at=now_ms();g_qsample_bytes=g_qbytes=g_qspeed=0;g_qpercent=-1;
+        g_qactive=i;
+        g_qthread=threadCreate(download_run,&g_qjob,128*1024,0x33,-2,false);
+        if(!g_qthread){g_qactive=-1;g_queue[i].failed=1;queue_persist();toast("Cannot start download",1);}
+        g_dirty=1;break;
+    }
+}
+
+/* The MP4 remux fallback and player share FFmpeg/network globals. Do not
+ * enter playback until the download thread and every segment worker joined. */
+static int queue_quiesce(void)
+{
+    if(!g_qthread)return 1;
+    queue_cancel_worker();
+    u64 t=now_ms();
+    while(g_qthread && now_ms()-t<12000){
+        queue_reap();
+        if(!g_qthread)break;
+        if(!aptShouldClose())gui_busy("Pausing downloads...");
+        svcSleepThread(100000000LL);
+    }
+    g_busy=NULL;g_dirty=1;
+    if(g_qthread){
+        g_qhold_until=now_ms()+10000;
+        if(!aptShouldClose())toast("Download still stopping; try again",1);
+        return 0;
+    }
+    return 1;
+}
+
 static void offline_selected(int i)
 {
     if (i<0 || i>=g_ndownloads) return;
+    download_entry entry=g_downloads[i];
+    if(!queue_quiesce()||aptShouldClose())return;
     if (g_jscan) scan_clear();
     char msg[256]="";
-    int r=play_download(&g_downloads[i],msg,sizeof msg);
+    int r=play_download(&entry,msg,sizeof msg);
     if (aptShouldClose()) return;
     g_busy=NULL;
     if (g_bot_off) { g_bot_off=0; bottom_light(1); }
@@ -816,65 +940,65 @@ static void offline_selected(int i)
     toast(msg,r<0);
 }
 
+static void queue_add_range(int all)
+{
+    if(g_show_st!=2 || g_esel>=g_neps)return;
+    int old=g_nqueue, added=0;
+    int end=all?g_neps:g_esel+1;
+    for(int i=g_esel;i<end && queue_count()<DOWNLOAD_MAX;i++){
+        download_entry e;
+        download_entry_init(&e,&g_show,g_eps[i].num,g_mode,g_sub_lang);
+        int exists=0;
+        for(int k=0;k<g_ndownloads;k++)if(!strcmp(e.key,g_downloads[k].key)){exists=1;break;}
+        if(exists)continue;
+        int q=queue_find(&e);
+        if(q>=0){if(g_queue[q].failed){g_queue[q].failed=0;added++;}continue;}
+        g_queue[g_nqueue++]=(download_pending){.entry=e,.maxq=g_dl_quality};
+        added++;
+    }
+    if(download_queue_save(g_queue,g_nqueue)){
+        g_nqueue=old;toast("Cannot persist download queue",1);return;
+    }
+    char msg[96];
+    if(added)snprintf(msg,sizeof msg,"%d episode%s queued%s",added,added==1?"":"s",queue_count()>=DOWNLOAD_MAX?" (limit reached)":"");
+    else snprintf(msg,sizeof msg,"%s",queue_count()>=DOWNLOAD_MAX?"Download library full":"Already queued or saved");
+    toast(msg,!added && queue_count()>=DOWNLOAD_MAX);g_dirty=1;
+}
 static void download_selected(void)
 {
-    if (g_show_st!=2 || g_esel>=g_neps) return;
-    if (g_jscan) scan_clear();
-    download_job job={0};
-    int i=selected_download(&job.entry);
-    if (i>=0) { offline_selected(i); return; }
-    if (g_ndownloads>=DOWNLOAD_MAX) { toast("Download library is full",1); return; }
-    job.maxq=g_maxq;
-    job.percent=-1;
-    g_dl_active=1;
-    gui_busy("Finding download source...");
-    Thread thread=threadCreate(download_run,&job,128*1024,0x33,-2,false);
-    if (!thread) {
-        g_dl_active=0; g_busy=NULL; toast("Cannot start download",1); return;
-    }
-    char progress[80];
-    u64 drawn=0, closing=0;
-    while (!__atomic_load_n(&job.done,__ATOMIC_ACQUIRE)) {
-        int running=aptMainLoop();
-        hidScanInput();
-        if (!running || (hidKeysDown()&KEY_B)) {
-            __atomic_store_n(&job.cancel,1,__ATOMIC_RELEASE);
-            if (__atomic_load_n(&job.phase,__ATOMIC_ACQUIRE)) vp_net_abort=1;
-            if (!running && !closing) closing=osGetTime();
-        }
-        if (closing && osGetTime()-closing>8000) {
-            /* The worker may still own curl or FFmpeg. Do not free its stack
-             * or services; an unpublished .part will be discarded on retry. */
-            svcExitProcess();
-            for (;;) svcSleepThread(1000000000LL);
-        }
-        if (running && osGetTime()-drawn>=500) {
-            int pct=__atomic_load_n(&job.percent,__ATOMIC_ACQUIRE);
-            if (__atomic_load_n(&job.cancel,__ATOMIC_ACQUIRE))
-                snprintf(progress,sizeof progress,"Cancelling...");
-            else if (pct>=0) snprintf(progress,sizeof progress,"Downloading... %d%%",pct);
-            else snprintf(progress,sizeof progress,"%s",__atomic_load_n(&job.phase,__ATOMIC_ACQUIRE)?"Opening video...":"Finding source and subtitles...");
-            gui_busy(progress);
-            drawn=osGetTime();
-        }
-        svcSleepThread(16000000LL);
-    }
-    threadJoin(thread,U64_MAX);
-    threadFree(thread);
-    vp_net_abort=0;
-    g_dl_active=0;
-    g_busy=NULL;
-    downloads_refresh();
-    if (aptShouldClose()) return;
-    toast(job.result ? (job.error[0]?job.error:"Download failed") : job.sub_missing ? "Saved (soft subtitles unavailable)" : "Episode saved for offline playback",job.result!=0);
+    if(g_show_st!=2||g_esel>=g_neps)return;
+    download_entry e;
+    int i=selected_download(&e);
+    if(i>=0){offline_selected(i);return;}
+    queue_add_range(0);
 }
-
+static void queue_row_play(int i)
+{
+    if(i<0||i>=queue_count())return;
+    if(i>=g_nqueue){offline_selected(i-g_nqueue);return;}
+    if(g_queue[i].failed){
+        g_queue[i].failed=0;queue_persist();toast("Retry queued",0);
+    }else toast(i==g_qactive?"Downloading":"Waiting in download queue",0);
+}
 static void ask_download_delete(int i)
 {
-    if (i<0 || i>=g_ndownloads) return;
+    if(i<0||i>=queue_count())return;
+    download_entry *e=i<g_nqueue?&g_queue[i].entry:&g_downloads[i-g_nqueue];
     char msg[200];
-    snprintf(msg,sizeof msg,"Delete downloaded episode %s of %.120s?",g_downloads[i].ep,g_downloads[i].title);
+    snprintf(msg,sizeof msg,"%s episode %s of %.120s?",i<g_nqueue?"Cancel download of":"Delete downloaded",e->ep,e->title);
     modal(M_DL_DELETE,i,msg);
+}
+static void queue_toggle(void)
+{
+    g_qpaused=!g_qpaused;
+    if(g_qpaused)queue_cancel_worker();
+    toast(g_qpaused?"Download queue paused":"Download queue resumed",0);
+}
+static void ask_bulk(void)
+{
+    if(g_neps<=0||g_esel<0||g_esel>=g_neps)return;
+    char msg[120];snprintf(msg,sizeof msg,"Queue episodes %s to %s at up to %dp?",g_eps[g_esel].num,g_eps[g_neps-1].num,g_dl_quality);
+    modal(M_DL_BULK,0,msg);
 }
 
 static void play_selected(void)
@@ -883,6 +1007,7 @@ static void play_selected(void)
     download_entry local;
     int downloaded=selected_download(&local);
     if (downloaded>=0) { offline_selected(downloaded); return; }
+    if(!queue_quiesce()||aptShouldClose())return;
     if (g_jscan) scan_clear();  /* discard partial results and release bandwidth for playback */
     char msg[256] = "";
     int ei = g_esel, r;
@@ -925,8 +1050,17 @@ static void set_change(int i, int v)   /* v: option 0 / 1, or -1 / +1 for the si
             return;
         }
         break;
+    case ST_DLQ:
+        g_dl_quality=v<0?(g_dl_quality==720?480:g_dl_quality==480?360:720):(g_dl_quality==360?480:g_dl_quality==480?720:360);
+        break;
+    case ST_DLPAR:
+        g_dl_parallel=v==2?4:g_dl_parallel+v;
+        if(g_dl_parallel<1)g_dl_parallel=1;
+        if(g_dl_parallel>9)g_dl_parallel=9;
+        break;
+    case ST_DLECO: g_dl_eco=v==2?!g_dl_eco:v; break;
     case ST_UI:   /* the classic text interface (SELECT there comes back) */
-        if (v == 1 || v == 2) { g_ui_text = 1; g_switch = 1; save_config(); }
+        if ((v == 1 || v == 2) && queue_quiesce()) { g_ui_text = 1; g_switch = 1; save_config(); }
         return;
     }
     save_config();
@@ -1080,8 +1214,8 @@ static void top_settings(void)
     static const char *const help[] = {
         "Browsing", "A open, B back, L / R tabs, X search",
         "", "Touch twice to open; drag to scroll. SELECT: classic interface",
-        "Anime page", "A play, Y details, X scan subtitles, L / R +100 episodes",
-        "", "X checks unwatched episodes. Green has your language; red lacks it.",
+        "Anime page", "A play, X download, Y queue remaining, ZL details",
+        "", "SCAN checks subtitle language. Green dot = downloaded.",
         "", "Current/unfinished episodes are checked. Change language, then scan again.",
         "Playback", "A pause, B stop, Left / Right 10 s, L / R 1 min, X next",
         "", "Y subtitles, Up / Down size, START seek, SELECT lower screen",
@@ -1171,7 +1305,7 @@ static void top_show(void)
 /* ------------------------------------------------------------ bottom screen */
 static void tab_bar(void)
 {
-    static const char *const names[TAB_N] = { "Home", "Search", "History", "Saved", "Settings" };
+    static const char *const names[TAB_N] = { "Home", "Search", "History", "Downloads", "Settings" };
     gx_rect(0, 0, BOT_W, TAB_H, RGB(C_PANEL));
     gx_rect(0, TAB_H, BOT_W, 1, RGB(C_LINE));
     float w = (BOT_W - 24) / (float)TAB_N;
@@ -1180,7 +1314,8 @@ static void tab_bar(void)
     for (int i = 0; i < TAB_N; i++) {
         float x = 12 + w * i, cx = x + w / 2;
         int on = i == g_tab;
-        gx_text_c(cx, 6, S_BODY, RGB(on ? C_TEXT : C_DIM), names[i]);
+        gx_text_c(cx, 6, i==TAB_DOWNLOADS?S_SMALL:S_BODY, RGB(on ? C_TEXT : C_DIM), names[i]);
+        if(i==TAB_DOWNLOADS&&g_nqueue)gx_circle(x+w-4,5,2.5f,RGB(C_ORANGE));
         if (on) gx_rrect(cx - 14, TAB_H - 4, 28, 3, 1.5f, RGB(C_ACC));
         hit(x, 0, w, TAB_H, H_TAB, i);
     }
@@ -1292,28 +1427,40 @@ static void bot_history(void)
 
 static void bot_downloads(void)
 {
-    float top=TAB_H+1, y0=top+6-g_dl_sy.v;
-    if (!g_ndownloads) {
+    float top=TAB_H+27, y0=top+6-g_dl_sy.v;
+    if(!queue_count()){
         gx_text_c(BOT_W/2,100,S_BODY,RGB(C_SUB),"No downloaded episodes");
-        gx_text_c(BOT_W/2,122,S_SMALL,RGB(C_DIM),"Tap Download on an episode");
-        return;
+        gx_text_c(BOT_W/2,122,S_SMALL,RGB(C_DIM),"X on an episode to download");
     }
-    for (int i=0;i<g_ndownloads;i++) {
+    for(int i=0;i<queue_count();i++){
         float y=y0+i*HROW_H;
-        if (y>SCR_H || y+HROW_H<top) continue;
-        download_entry *e=&g_downloads[i];
-        int f=i==g_dsel;
+        if(y>SCR_H || y+HROW_H<top)continue;
+        int q=i<g_nqueue,f=i==g_dsel;
+        download_entry *e=q?&g_queue[i].entry:&g_downloads[i-g_nqueue];
         gx_rrect(8,y,BOT_W-16,HROW_H-6,8,RGB(f?C_PANEL2:C_PANEL));
-        if (f) gx_rrect(8,y+10,3,HROW_H-26,1.5f,RGB(C_ACC));
-        gx_text_wrap(20,y+6,S_BODY,RGB(C_TEXT),e->title,BOT_W-68,2);
-        char desc[80];
-        snprintf(desc,sizeof desc,"Ep %s  %dp  %s  %.1f MB",e->ep,e->height,!strcmp(e->mode,"dub")?"Dub":"Sub",e->bytes/1048576.0);
-        gx_text_fit(20,y+HROW_H-22,S_SMALL,RGB(C_ACC),desc,BOT_W-68);
+        if(f)gx_rrect(8,y+10,3,HROW_H-26,1.5f,RGB(C_ACC));
+        gx_text_fit(20,y+4,S_BODY,RGB(C_TEXT),e->title,BOT_W-68);
+        char desc[112];
+        if(!q)snprintf(desc,sizeof desc,"Ep %s / %dp / %.1f MB",e->ep,e->height,e->bytes/1000000.0);
+        else if(i==g_qactive){
+            if(g_qpercent>=0)snprintf(desc,sizeof desc,"Ep %s / %d%% / %.2f MB/s",e->ep,g_qpercent,g_qspeed/1000000.0);
+            else snprintf(desc,sizeof desc,"Ep %s / Finding stream...",e->ep);
+            gx_rect(20,y+HROW_H-11,BOT_W-76,3,RGB(C_BG));
+            if(g_qpercent>0)gx_rect(20,y+HROW_H-11,(BOT_W-76)*g_qpercent/100.0f,3,RGB(C_ACC));
+        }else snprintf(desc,sizeof desc,"Ep %s / %dp / %s",e->ep,g_queue[i].maxq,g_queue[i].failed?"Failed - A retry":g_qpaused?"Paused":"Queued");
+        gx_text_fit(20,y+HROW_H-25,S_SMALL,RGB(q?C_ACC:0x5cd4a0),desc,BOT_W-68);
         gx_circle(BOT_W-28,y+27,11,RGB(C_PANEL));
         gx_text_c(BOT_W-28,y+19,S_BODY,RGB(C_DIM),"X");
         hit(8,y,BOT_W-60,HROW_H-6,H_DL_PLAY,i);
         hit(BOT_W-46,y,36,HROW_H-6,H_DL_DELETE,i);
     }
+    gx_rect(0,TAB_H+1,BOT_W,26,RGB(C_BG));
+    char status[80];
+    snprintf(status,sizeof status,"%d queued  /  %d saved",g_nqueue,g_ndownloads);
+    gx_text(10,TAB_H+7,S_SMALL,RGB(C_SUB),status);
+    gx_rrect(BOT_W-104,TAB_H+3,96,21,10,RGB(C_PANEL2));
+    gx_text_c(BOT_W-56,TAB_H+6,S_TINY,RGB(C_TEXT),g_qpaused?"Resume queue":"Pause queue");
+    hit(BOT_W-104,TAB_H+1,104,26,H_DL_PAUSE,0);
 }
 
 static void seg2(float x, float y, float w, const char *a, const char *b, int first, int row)
@@ -1331,9 +1478,11 @@ static void bot_settings(void)
     static const char *const names[ST_N] = {
         "Audio", "Subtitles", "Subtitle language", "Max quality", "Top screen",
         "Subtitle size", "Cover pictures", "Debug logging", "Interface",
+        "Download quality", "Segments at once", "Download power",
     };
-    float y = TAB_H + 4, rh = 23;
+    float y = TAB_H + 4 - g_set_sy.v, rh = 23;
     for (int i = 0; i < ST_N; i++, y += rh) {
+        if(y+rh<TAB_H || y>SCR_H)continue;
         int f = i == g_ssel;
         if (f) gx_rrect(4, y - 2, BOT_W - 8, rh - 1, 8, RGB(C_PANEL));
         gx_text(14, y + 3, S_BODY, RGB(f ? C_TEXT : C_SUB), names[i]);
@@ -1366,6 +1515,21 @@ static void bot_settings(void)
         }
         case ST_PICS: seg2(x, y, 62, "On", "Off", g_pics, i); break;
         case ST_LOG: seg2(x, y, 62, "On", "Off", vp_debug, i); break;
+        case ST_DLQ:
+        case ST_DLPAR: {
+            char t[20];
+            if(i==ST_DLQ)snprintf(t,sizeof t,"%dp",g_dl_quality);
+            else snprintf(t,sizeof t,"%d",g_dl_parallel);
+            gx_rrect(x,y,124,22,11,RGB(C_PANEL2));
+            gx_text_c(x+14,y+2,S_BODY,RGB(C_TEXT),"-");
+            gx_text_c(x+62,y+4,S_SMALL,RGB(C_TEXT),t);
+            gx_text_c(x+110,y+2,S_BODY,RGB(C_TEXT),"+");
+            hit(x,y,40,22,H_SET,i<<4|2);
+            hit(x+40,y,44,22,H_SET,i<<4|4);
+            hit(x+84,y,40,22,H_SET,i<<4|3);
+            break;
+        }
+        case ST_DLECO: seg2(x,y,62,"Normal","Eco",!g_dl_eco,i); break;
         case ST_UI:
             seg2(x, y, 62, "Graphic", "Classic", 1, i);
             gx_text(14 + gx_text_w(names[i], S_BODY) + 6, y + 5, S_TINY, RGB(C_DIM), "SELECT");
@@ -1394,6 +1558,12 @@ static void bot_show(void)
             u32 fg = availability == 0 || availability == 1 ? RGB(C_TEXT) :
                      sel ? RGB(C_TEXT) : e->filler ? RGB(C_ORANGE) : seen ? RGB(C_DIM) : RGB(C_TEXT);
             gx_text_c(x + EP_W / 2, y + 5, S_SMALL, fg, e->num);
+            download_entry local;
+            download_entry_init(&local,&g_show,e->num,g_mode,g_sub_lang);
+            int saved=0;
+            for(int j=0;j<g_ndownloads;j++)if(!strcmp(local.key,g_downloads[j].key)){saved=1;break;}
+            if(saved||queue_find(&local)>=0)
+                gx_circle(x+EP_W-5,y+5,3,RGB(saved?0x5cd4a0:C_ORANGE));
             hit(x, y, EP_W, EP_H, H_EP, i);
         }
     } else if (g_show_st == 1) {
@@ -1439,7 +1609,7 @@ static void bot_show(void)
         download_entry local;
         int saved=selected_download(&local)>=0;
         gx_rrect(154,36,70,26,13,RGB(saved?0x225d49:C_PANEL2));
-        gx_text_c(189,42,S_TINY,RGB(C_TEXT),saved?"Saved":"Download");
+        gx_text_c(189,42,S_TINY,RGB(C_TEXT),saved?"Saved":queue_find(&local)>=0?"Queued":"Download");
         hit(154,36,70,26,H_DOWNLOAD,0);
         if (g_neps > ep_page_size()) {
             char r[32];
@@ -1469,7 +1639,7 @@ static void overlays(void)
         if (g_show_st == 2 && g_esel < g_neps) snprintf(t, sizeof t, "Episode %s", g_eps[g_esel].num);
         gx_text_c(BOT_W / 2, 92, S_H, RGB(C_TEXT), t);
         gx_text_c(BOT_W / 2, 116, S_SMALL, RGB(C_SUB), g_busy);
-        gx_text_c(BOT_W / 2, 136, S_TINY, RGB(C_DIM), g_dl_active ? "B cancel download" : "B is ignored until the stream opens");
+        gx_text_c(BOT_W / 2, 136, S_TINY, RGB(C_DIM), "Please wait for the player");
         return;
     }
     if (g_toast[0] && now_ms() < g_toast_end) {
@@ -1537,12 +1707,15 @@ static void render(void)
         } else top_empty("History", "Nothing watched yet", NULL);
         break;
     case TAB_DOWNLOADS:
-        if (g_ndownloads) {
-            download_entry *e=&g_downloads[g_dsel];
-            char note[100];
-            snprintf(note,sizeof note,"Episode %s / %dp / %.1f MB",e->ep,e->height,e->bytes/1048576.0);
-            top_empty("Downloaded episodes",e->title,note);
-        } else top_empty("Downloaded episodes","Offline library","Save an episode to watch without Wi-Fi");
+        if(queue_count()){
+            int q=g_dsel<g_nqueue;
+            download_entry *e=q?&g_queue[g_dsel].entry:&g_downloads[g_dsel-g_nqueue];
+            char note[120];
+            if(q&&g_dsel==g_qactive)snprintf(note,sizeof note,"Ep %s / %.1f MB / %.2f MB/s",e->ep,g_qbytes/1000000.0,g_qspeed/1000000.0);
+            else if(q)snprintf(note,sizeof note,"Ep %s / %s / X %s queue",e->ep,g_queue[g_dsel].failed?"Failed":"Queued",g_qpaused?"resume":"pause");
+            else snprintf(note,sizeof note,"Ep %s / %dp / %.1f MB",e->ep,e->height,e->bytes/1000000.0);
+            top_empty("Downloads",e->title,note);
+        }else top_empty("Downloads","Offline library","X: pause/resume queue; Y: delete; A: play/retry");
         break;
     default:
         top_settings();
@@ -1684,10 +1857,15 @@ static void do_modal(int yes)
     g_dirty = 1;
     if (!yes) return;
     if (m == M_EXIT) g_quit_gui = 1;
-    if (m == M_DL_DELETE && a>=0 && a<g_ndownloads) {
-        int rc=download_delete(&g_downloads[a]);
-        downloads_refresh();
-        toast(rc?"Could not delete download":"Download removed",rc!=0);
+    if(m==M_DL_BULK)queue_add_range(1);
+    if(m==M_DL_DELETE && a>=0 && a<queue_count()){
+        if(a<g_nqueue){
+            if(a==g_qactive){g_qremove=1;queue_cancel_worker();}
+            else{download_delete(&g_queue[a].entry);queue_erase(a);}
+        }else{
+            int rc=download_delete(&g_downloads[a-g_nqueue]);
+            downloads_refresh();toast(rc?"Could not delete download":"Download removed",rc!=0);
+        }
     }
     if (m == M_HDEL && a >= 0 && a < g_nhist) {
         memmove(&g_hist[a], &g_hist[a + 1], (g_nhist - a - 1) * sizeof g_hist[0]);
@@ -1737,9 +1915,10 @@ static void tap(int x, int y)
     case H_PLAY: play_selected(); break;
     case H_DOWNLOAD: download_selected(); break;
     case H_DL_PLAY:
-        if (g_dsel==a) offline_selected(a); else g_dsel=a;
+        if (g_dsel==a) queue_row_play(a); else g_dsel=a;
         break;
     case H_DL_DELETE: ask_download_delete(a); break;
+    case H_DL_PAUSE: queue_toggle(); break;
     case H_SUBSCAN: scan_start(); break;
     case H_MODE:
         if (a == 1 && !g_show.dub && strcmp(g_mode, "dub")) { toast("No dub listed for this show", 1); break; }
@@ -1777,7 +1956,8 @@ static void touch(u32 kd, u32 kh, u32 ku)
         }
         case TAB_SEARCH: g_t.v = &g_res_sy; break;
         case TAB_HISTORY: g_t.v = &g_hist_sy; break;
-        case TAB_DOWNLOADS: g_t.v = &g_dl_sy; break;
+        case TAB_DOWNLOADS: if(p.py>TAB_H+27)g_t.v = &g_dl_sy; break;
+        case TAB_SETTINGS: g_t.v=&g_set_sy; break;
         }
         if (g_t.v) g_t.bv = g_t.v->v;
         if (g_t.h) g_t.bh = g_t.h->v;
@@ -1851,7 +2031,8 @@ static void keys_settings(u32 k)
 {
     if ((k & KEY_DOWN) && g_ssel + 1 < ST_N) g_ssel++;
     if ((k & KEY_UP) && g_ssel > 0) g_ssel--;
-    if (g_ssel == ST_SUBSIZE || g_ssel == ST_LANG) {
+    scr_show(&g_set_sy,g_ssel*23,(g_ssel+1)*23+4,SCR_H-TAB_H-1);
+    if (g_ssel == ST_SUBSIZE || g_ssel == ST_LANG || g_ssel==ST_DLQ || g_ssel==ST_DLPAR) {
         if (k & KEY_LEFT) set_change(g_ssel, -1);
         if (k & KEY_RIGHT) set_change(g_ssel, 1);
         if (k & KEY_A) set_change(g_ssel, 2);
@@ -1874,8 +2055,9 @@ static void keys_show(u32 k)
     if (k & KEY_R) e = g_erange + ep_page_size() < g_neps ? g_erange + ep_page_size() : e;
     if (k & KEY_L) e = g_erange >= ep_page_size() ? g_erange - ep_page_size() : e;
     if (e != g_esel && e >= 0 && e < g_neps) ep_select(e, 1);
-    if (k & KEY_Y) { g_panel = !g_panel; g_dirty = 1; }
-    if (k & KEY_X) scan_start();
+    if (k & KEY_ZL) { g_panel = !g_panel; g_dirty = 1; }
+    if (k & KEY_Y) ask_bulk();
+    if (k & KEY_X) download_selected();
     else if (k & KEY_A) play_selected();
 }
 
@@ -1891,7 +2073,7 @@ static void keys(u32 kd, u32 kh)
     }
     if (k & KEY_SELECT) { set_change(ST_UI, 2); return; }   /* classic interface */
     if (g_in_show) { keys_show(k); return; }
-    if (k & KEY_X) { ask_search(); return; }
+    if (k & KEY_X) { if(g_tab==TAB_DOWNLOADS)queue_toggle(); else ask_search(); return; }
     if (k & KEY_L) g_tab = (g_tab + TAB_N - 1) % TAB_N;
     if (k & KEY_R) g_tab = (g_tab + 1) % TAB_N;
     if (k & KEY_START) { modal(M_EXIT, 0, "Leave ani3ds?"); return; }
@@ -1901,10 +2083,10 @@ static void keys(u32 kd, u32 kh)
     case TAB_SEARCH: keys_search(k); break;
     case TAB_HISTORY: keys_history(k); break;
     case TAB_DOWNLOADS:
-        if ((k&KEY_DOWN) && g_dsel+1<g_ndownloads) g_dsel++;
+        if ((k&KEY_DOWN) && g_dsel+1<queue_count()) g_dsel++;
         if ((k&KEY_UP) && g_dsel>0) g_dsel--;
-        scr_show(&g_dl_sy,g_dsel*HROW_H,(g_dsel+1)*HROW_H+12,SCR_H-TAB_H-1);
-        if (k&KEY_A) offline_selected(g_dsel);
+        scr_show(&g_dl_sy,g_dsel*HROW_H,(g_dsel+1)*HROW_H+12,SCR_H-TAB_H-27);
+        if (k&KEY_A) queue_row_play(g_dsel);
         if (k&KEY_Y) ask_download_delete(g_dsel);
         break;
     default: keys_settings(k); break;
@@ -1951,7 +2133,8 @@ static int animate(void)
         break;
     case TAB_SEARCH: m |= scr_step(&g_res_sy, res_max()); break;
     case TAB_HISTORY: m |= scr_step(&g_hist_sy, hist_max()); break;
-    case TAB_DOWNLOADS: m |= scr_step(&g_dl_sy,12+g_ndownloads*HROW_H-(SCR_H-TAB_H-1)); break;
+    case TAB_DOWNLOADS: m |= scr_step(&g_dl_sy,12+queue_count()*HROW_H-(SCR_H-TAB_H-27)); break;
+    case TAB_SETTINGS: m |= scr_step(&g_set_sy,ST_N*23+4-(SCR_H-TAB_H-1));break;
     }
     return m;
 }
@@ -2005,6 +2188,11 @@ int gui_run(void)
     static aptHookCookie cookie;
     aptHook(&cookie, apt_hook, NULL);
     load_history();
+    if(!g_qloaded){
+        g_nqueue=download_queue_load(g_queue,DOWNLOAD_MAX);
+        g_qloaded=1;
+        for(int i=g_nqueue-1;i>=0;i--)if(download_exists(&g_queue[i].entry))queue_erase(i);
+    }
     downloads_refresh();
     build_shelves();
     if (g_home_st != 2) home_load();
@@ -2012,6 +2200,7 @@ int gui_run(void)
     while (aptMainLoop() && !g_quit_gui && !g_switch) {
         hidScanInput();
         u32 kd = hidKeysDown(), kh = hidKeysHeld(), ku = hidKeysUp();
+        queue_tick();
         if (job_poll()) g_dirty = 1;
         if (img_poll()) g_dirty = 1;
         touch(kd, kh, ku);
@@ -2026,6 +2215,7 @@ int gui_run(void)
         if (g_dirty || g_anim) render();
         else gspWaitForVBlank();
     }
+    queue_quiesce();
     net_log = old_log;
     aptUnhook(&cookie);
     gx_fini();
@@ -2038,6 +2228,7 @@ int gui_run(void)
 int gui_stop(void)
 {
     int left = 0;
+    if(g_qthread){queue_cancel_worker(); if(threadJoin(g_qthread,5000000000ULL)!=0)left++; else queue_reap();}
     for (int i = 0; i < NJOBS; i++) {
         job_t *j = g_jobs[i];
         if (!j) continue;

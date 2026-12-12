@@ -65,6 +65,7 @@ int g_nhist;
 
 char g_mode[8] = "sub";
 int g_subs_on = 1;
+int g_dl_quality=480, g_dl_parallel=4, g_dl_eco=0;
 int g_maxq = QUALITY_DEFAULT;        /* largest stream height to pick when smaller ones exist */
 int g_wide = 1;                 /* 800 px top screen (videos and the graphical interface) */
 int g_subsize = 100;     /* subtitle size in percent (D-pad up/down while playing) */
@@ -378,8 +379,8 @@ void save_config(void)
 {
     FILE *f = fopen(DIR "/config.txt", "w");
     if (!f) return;
-    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\n",
-            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip);
+    fprintf(f, "mode=%s\nsubs=%d\nmaxq=%d\nwide=%d\nsubsize=%d\nui=%s\npics=%d\nvol=%d\nsublang=%s\nlogging=%d\nsubpos=%d\nautoskip=%d\ndlq=%d\ndlpar=%d\ndleco=%d\n",
+            g_mode, g_subs_on, g_maxq, g_wide, g_subsize, g_ui_text ? "text" : "gui", g_pics, vp_gain, g_sub_lang, vp_debug, overlay_position(), g_autoskip,g_dl_quality,g_dl_parallel,g_dl_eco);
     fclose(f);
 }
 
@@ -398,6 +399,9 @@ static void load_config(void)
             if (l[8] && strspn(l + 8, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == strlen(l + 8))
                 snprintf(g_sub_lang, sizeof g_sub_lang, "%s", l + 8);
         }
+        if (!strncmp(l,"dlq=",4)) { int q=atoi(l+4); if(q==360||q==480||q==720)g_dl_quality=q; }
+        if (!strncmp(l,"dlpar=",6)) { int p=atoi(l+6); if(p>=1&&p<=9)g_dl_parallel=p; }
+        if (!strncmp(l,"dleco=",6)) g_dl_eco=atoi(l+6)!=0;
         if (!strncmp(l, "maxq=", 5)) g_maxq = quality_load(atoi(l + 5));
         if (!strncmp(l, "wide=", 5)) g_wide = atoi(l + 5) != 0;
         if (!strncmp(l, "autoskip=", 9)) g_autoskip = atoi(l + 9) != 0;
@@ -1145,7 +1149,8 @@ int play_download(const download_entry *entry, char *msg, size_t msglen)
     episode_t e={0};
     snprintf(e.num,sizeof e.num,"%s",entry->ep);
     char path[160], url[180], title[260], err[160];
-    download_path(entry,"mp4",path,sizeof path);
+    if (entry->segments) download_hls_path(entry,path,sizeof path);
+    else download_path(entry,"mp4",path,sizeof path);
     snprintf(url,sizeof url,"file:%s",path);
     snprintf(title,sizeof title,"%s - Episode %s (offline)",entry->title,entry->ep);
     g_subs_url[0]=0;
@@ -1532,6 +1537,7 @@ int main(int argc, char **argv)
     u64 t0 = osGetTime();
     if (net_init("romfs:/ca-bundle")) printf("\x1b[31mnetwork init failed\x1b[0m\n");
     printf("ready (%.1fs)\n", (osGetTime() - t0) / 1000.0);
+    vp_set_ui(&g_ui); /* route background downloader messages away from the graphics buffers */
     int checked = tls_check_run();
 
     while (!checked && !aptShouldClose()) {   /* the graphical or the classic interface, switchable in either */
