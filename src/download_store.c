@@ -62,13 +62,13 @@ static int read_line(FILE *f, char *s, size_t cap)
     return c=='\n';
 }
 
-typedef struct { uint32_t size; char ext[4]; } segment_info;
+
 
 #ifdef __3DS__
 #include <3ds.h>
 /* An SD stat for every segment re-scans the FAT directory hundreds of
  * times. A directory batch already contains the file names and sizes. */
-static segment_info *segment_index(const char *dir, int first, int count)
+segment_info *download_segment_index(const char *dir, int first, int count)
 {
     if (strncmp(dir,"sdmc:/",6)) return NULL;
     segment_info *map=calloc(count,sizeof *map);
@@ -99,7 +99,7 @@ static segment_info *segment_index(const char *dir, int first, int count)
                 while (k<3 && r->name[6+k] && r->name[6+k]<128) {
                     ext[k]=(char)r->name[6+k];k++;
                 }
-                if (r->name[6+k] || !k)continue;
+                if (r->name[6+k] || !k || (strcmp(ext,"ts") && strcmp(ext,"mp4") && strcmp(ext,"m4s") && strcmp(ext,"aac")))continue;
                 if (map[id].size) {rc=-1;break;}
                 map[id].size=(uint32_t)r->fileSize;
                 memcpy(map[id].ext,ext,sizeof ext);
@@ -169,7 +169,7 @@ static int read_entry(const char *key, download_entry *e, int verify)
 #ifdef __3DS__
                 free(index);
                 int left=e->segments-i;
-                index=segment_index(folder,i,left<group ? left : group);
+                index=download_segment_index(folder,i,left<group ? left : group);
 #endif
             }
             unsigned long long bytes=0;
@@ -285,7 +285,7 @@ static void remove_resources(const char *dir, int root)
             !strcmp(n,"video.m3u8") || !strcmp(n,"video.m3u8.part") ||
             !strcmp(n,"audio.m3u8") || !strcmp(n,"audio.m3u8.part") ||
             !strcmp(n,"files.txt") || !strcmp(n,"files.txt.part") ||
-            !strcmp(n,"manifest") || !strcmp(n,"manifest.part") || resource) {
+            !strcmp(n,"manifest") || !strcmp(n,"manifest.part") || !strcmp(n,"resume.bin") || !strcmp(n,"resume.tmp") || resource) {
             snprintf(path,sizeof path,"%s/%s",dir,n);
             remove(path);
         }

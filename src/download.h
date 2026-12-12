@@ -35,6 +35,10 @@ int download_delete(const download_entry *e);
 typedef struct { download_entry entry; int maxq, failed; } download_pending;
 int download_queue_load(download_pending *out, int max);
 int download_queue_save(const download_pending *items, int n);
+typedef struct { uint32_t size; char ext[4]; } segment_info;
+#ifdef __3DS__
+segment_info *download_segment_index(const char *dir,int first,int count);
+#endif
 void download_remove_cache(const download_entry *e);
 int download_hls_path(const download_entry *e, char *out, size_t cap);
 int download_hls(download_job *j, const source_t *s);

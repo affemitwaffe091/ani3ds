@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <mbedtls/sha256.h>
 #include "download.h"
+#include "download_index.h"
 #include "app.h"
 #include "net.h"
 #include "vp.h"
@@ -33,7 +34,7 @@ static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t
 typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
     char dir[160]; LightLock lock;
-    unsigned *sizes; /* each worker owns its assigned slot until join */
+    uint32_t *sizes; /* each worker owns its assigned slot until join */
     int next, done, failed, unsupported; char error[128];
 } pool_t;
 static int cancelled(download_job *j) { return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE); }
@@ -140,32 +141,70 @@ static int write_atomic(const char *path,const char *text)
     if(ok){remove(path);if(!rename(temp,path))return 0;}
     remove(temp);return -1;
 }
-static unsigned check_segment(FILE *f,int kind)
+/* Validate the same media header while receiving data, instead of
+ * flushing and seeking back to read it from the SD card after each file. */
+static int valid_header(const unsigned char *b,size_t n,unsigned size,int kind)
 {
-    struct stat st;
-    if(fstat(fileno(f),&st)||st.st_size<8||st.st_size>FILE_CAP)return 0;
-    unsigned char b[8];int ok=fread(b,1,8,f)==8;
-    if(ok&&kind==MEDIA_TS){
-        int second=-1;
-        if(!fseek(f,188,SEEK_SET))second=fgetc(f);
-        ok=b[0]==0x47 && second==0x47 && !(st.st_size%188);
-    }else if(ok&&kind==MEDIA_AAC){
-        ok=(b[0]==0xff&&(b[1]&0xf6)==0xf0)||!memcmp(b,"ID3",3);
-    }else if(ok){
-        uint32_t size=(uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3];
-        int box=kind==MEDIA_INIT?(!memcmp(b+4,"ftyp",4)||!memcmp(b+4,"moov",4)):
-            (!memcmp(b+4,"styp",4)||!memcmp(b+4,"moof",4)||!memcmp(b+4,"sidx",4)||!memcmp(b+4,"emsg",4));
-        ok=box && (size==1 || (size>=8&&size<=(uint64_t)st.st_size));
-    }
-    return ok?(unsigned)st.st_size:0;
+    if(n<8||size<8||size>FILE_CAP)return 0;
+    if(kind==MEDIA_TS)return n>=189&&b[0]==0x47&&b[188]==0x47&&!(size%188);
+    if(kind==MEDIA_AAC)return (b[0]==0xff&&(b[1]&0xf6)==0xf0)||!memcmp(b,"ID3",3);
+    uint32_t boxsize=(uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3];
+    int box=kind==MEDIA_INIT?(!memcmp(b+4,"ftyp",4)||!memcmp(b+4,"moov",4)):
+        (!memcmp(b+4,"styp",4)||!memcmp(b+4,"moof",4)||!memcmp(b+4,"sidx",4)||!memcmp(b+4,"emsg",4));
+    return box&&(boxsize==1||(boxsize>=8&&boxsize<=size));
 }
 static unsigned segment_size(const char *path,int kind)
 {
-    FILE *f=fopen(path,"rb");
-    if (!f) return 0;
-    unsigned size=check_segment(f,kind);
-    fclose(f);
-    return size;
+    FILE *f=fopen(path,"rb");if(!f)return 0;
+    struct stat st;unsigned size=0;
+    if(!fstat(fileno(f),&st)&&st.st_size>=8&&st.st_size<=FILE_CAP){
+        unsigned char header[189];size_t n=fread(header,1,sizeof header,f);
+        if(valid_header(header,n,(unsigned)st.st_size,kind))size=(unsigned)st.st_size;
+    }
+    fclose(f);return size;
+}
+static int resume_scan(pool_t *p,const char *digest)
+{
+    char path[192],folder[192];
+    uint32_t *hints=calloc(p->plan->n,sizeof *hints);
+    snprintf(path,sizeof path,"%s/resume.bin",p->dir);
+    FILE *f=hints?fopen(path,"rb"):NULL;
+    if(f){dl_index_read(f,digest,hints,p->plan->n);fclose(f);}
+    int indexed=0,checked=0,group=p->plan->grouped?DOWNLOAD_GROUP:p->plan->n;
+    u64 t=osGetTime();
+    for(int first=0;first<p->plan->n&&!cancelled(p->job);first+=group){
+        int n=p->plan->n-first;if(n>group)n=group;
+        if(p->plan->grouped)snprintf(folder,sizeof folder,"%s/g%03d",p->dir,first/group);
+        else snprintf(folder,sizeof folder,"%s",p->dir);
+        segment_info *map=download_segment_index(folder,first,n);
+        for(int k=0;k<n&&!cancelled(p->job);k++){
+            int i=first+k;unsigned size=0;
+            if(map&&(!map[k].size||strcmp(map[k].ext,extension(p->plan->kind[i]))))continue;
+            if(map&&hints&&hints[i]&&map[k].size==hints[i]&&hints[i]<=FILE_CAP){
+                size=hints[i];indexed++;
+            }else{
+                resource_path(p->plan,p->dir,i,path,sizeof path);
+                size=segment_size(path,p->plan->kind[i]);checked++;
+                if(!size&&map&&map[k].size)remove(path);
+            }
+            p->sizes[i]=size;
+        }
+        free(map);
+    }
+    free(hints);
+    app_log("download: resume index %d hits, %d file checks in %lums",indexed,checked,(unsigned long)(osGetTime()-t));
+    return cancelled(p->job)?-1:0;
+}
+static void save_resume(pool_t *p,const char *digest)
+{
+    char path[192],temp[192];snprintf(path,sizeof path,"%s/resume.bin",p->dir);
+    snprintf(temp,sizeof temp,"%s/resume.tmp",p->dir);
+    FILE *f=fopen(temp,"wb");if(!f)return;
+    int ok=!dl_index_write(f,digest,p->sizes,p->plan->n);
+    if(fflush(f)||ferror(f))ok=0;
+    if(fclose(f))ok=0;
+    if(ok){remove(path);if(!rename(temp,path))return;}
+    remove(temp);
 }
 static int socket_tune(void *arg,curl_socket_t fd,curlsocktype purpose)
 {
@@ -177,7 +216,7 @@ static int socket_tune(void *arg,curl_socket_t fd,curlsocktype purpose)
     }
     return CURL_SOCKOPT_OK;
 }
-typedef struct { pool_t *p; FILE *f; unsigned bytes; } sink_t;
+typedef struct { pool_t *p; FILE *f; unsigned bytes; unsigned char header[189]; } sink_t;
 static int stopped(pool_t *p){return cancelled(p->job)||__atomic_load_n(&p->failed,__ATOMIC_ACQUIRE);}
 static size_t sink(char *data,size_t sz,size_t count,void *arg)
 {
@@ -188,11 +227,15 @@ static size_t sink(char *data,size_t sz,size_t count,void *arg)
     do {if(n>TOTAL_CAP-old)return 0;}
     while(!__atomic_compare_exchange_n(live,&old,old+(unsigned)n,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
     if(fwrite(data,1,n,s->f)!=n){__atomic_fetch_sub(live,(unsigned)n,__ATOMIC_RELAXED);return 0;}
+    if(s->bytes<sizeof s->header){
+        size_t k=sizeof s->header-s->bytes;if(k>n)k=n;
+        memcpy(s->header+s->bytes,data,k);
+    }
     s->bytes+=(unsigned)n;return n;
 }
 static int xfer(void *arg,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d)
 {(void)a;(void)b;(void)c;(void)d;return stopped(arg);}
-static int fetch(pool_t *p,CURL *curl,int idx)
+static int fetch(pool_t *p,CURL *curl,int idx,char *buffer)
 {
     char path[192],part[208];
     resource_path(p->plan,p->dir,idx,path,sizeof path);
@@ -200,10 +243,9 @@ static int fetch(pool_t *p,CURL *curl,int idx)
     snprintf(part,sizeof part,"%s",path);
     strcpy(strrchr(part,'.'),".tmp");
     for(int tr=0;tr<3&&!stopped(p);tr++){
-        FILE *f=fopen(part,"w+b");if(!f)return -1;
-        char *buffer=malloc(128*1024);
+        FILE *f=fopen(part,"wb");if(!f)return -1;
         if(buffer)setvbuf(f,buffer,_IOFBF,128*1024);
-        sink_t s={p,f,0};
+        sink_t s={.p=p,.f=f};
         curl_easy_reset(curl);pb_curl_prepare(curl);
         curl_easy_setopt(curl,CURLOPT_URL,p->plan->urls[idx]);
         curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"http,https");
@@ -229,13 +271,10 @@ static int fetch(pool_t *p,CURL *curl,int idx)
         curl_easy_reset(curl);curl_slist_free_all(headers);
         int ok=fflush(f)==0&&!ferror(f);
         int good=rc==CURLE_OK&&status==200&&ok&&!stopped(p)&&s.bytes&&(expected<0||expected==s.bytes);
-        int invalid=0;
-        if (good) {
-            if (fseek(f,0,SEEK_SET)) good=0;
-            else invalid=check_segment(f,p->plan->kind[idx])!=s.bytes;
-        }
+        int invalid=good&&!valid_header(s.header,s.bytes<sizeof s.header?s.bytes:sizeof s.header,s.bytes,p->plan->kind[idx]);
+        struct stat st;
+        if(good&&(fstat(fileno(f),&st)||st.st_size!=s.bytes))good=0;
         if(fclose(f))good=0;
-        free(buffer);
         if(good&&!invalid&&!stopped(p)&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
         __atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);
         remove(part);
@@ -251,13 +290,14 @@ static void fetch_worker(void *arg)
     pool_t *p=arg;
     CURL *c=curl_easy_init();
     if(!c){__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);return;}
+    char *buffer=malloc(128*1024);
     while(!stopped(p)){
         LightLock_Lock(&p->lock);
         int i=p->next++;
         LightLock_Unlock(&p->lock);
         if(i>=p->plan->n)break;
         if(p->sizes[i])continue;
-        int r=fetch(p,c,i);
+        int r=fetch(p,c,i,buffer);
         if(r){
             if(r!=-2){LightLock_Lock(&p->lock);if(r==UNSUPPORTED)p->unsupported=1;snprintf(p->error,sizeof p->error,"Segment %d failed",i+1);__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);LightLock_Unlock(&p->lock);}
             break;
@@ -267,7 +307,7 @@ static void fetch_worker(void *arg)
         __atomic_store_n(&p->job->percent,p->done*100/p->plan->n,__ATOMIC_RELEASE);
         LightLock_Unlock(&p->lock);
     }
-    curl_easy_cleanup(c);
+    free(buffer);curl_easy_cleanup(c);
 }
 
 static char *load_playlist(const char *url,const source_t *s,char *final,size_t cap)
@@ -375,12 +415,10 @@ static int verify_cached_track(pool_t *p,int begin,int end,int *checked)
 {
     int first=-1,last=-1;
     for(int i=begin;i<end && !stopped(p);i++){
-        char path[192];resource_path(p->plan,p->dir,i,path,sizeof path);
-        if(segment_size(path,p->plan->kind[i])) {first=last=i;break;}
+        if(p->sizes[i]) {first=last=i;break;}
     }
     for(int i=end-1;first>=0 && i>first && !stopped(p);i--){
-        char path[192];resource_path(p->plan,p->dir,i,path,sizeof path);
-        if(segment_size(path,p->plan->kind[i])) {last=i;break;}
+        if(p->sizes[i]) {last=i;break;}
     }
     if (stopped(p)) return -1;
     if(first<0)return 1;
@@ -494,6 +532,9 @@ int download_hls(download_job *j,const source_t *source)
     }
     ret=-1;
     int reset=strcmp(digest,old)!=0;
+    p.sizes=calloc(plan.n,sizeof *p.sizes);
+    if(!p.sizes){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
+    if(!reset&&resume_scan(&p,digest))goto out;
     if(!reset&&strcmp(raw,oldraw)){
         int checked=0;
         int verified=verify_cached_track(&p,0,video_end,&checked);
@@ -503,6 +544,7 @@ int download_hls(download_job *j,const source_t *source)
         app_log("download: renewed URLs, %d cached samples checked (%s)",checked,reset?"changed":"matched");
     }
     if(reset){
+        memset(p.sizes,0,plan.n*sizeof *p.sizes);
         app_log("download: new or changed segment manifest");
         download_remove_cache(&j->entry);
         struct stat st;
@@ -525,22 +567,12 @@ int download_hls(download_job *j,const source_t *source)
     }
     LightLock_Init(&p.lock);
     unsigned total=0;
-    p.sizes=calloc(plan.n,sizeof *p.sizes);
-    if(!p.sizes){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
-    for(int i=0;!reset && i<plan.n;i++){
-        if(cancelled(j))goto out;
-        char path[192];resource_path(&plan,p.dir,i,path,sizeof path);
-        unsigned size=segment_size(path,plan.kind[i]);
+    for(int i=0;i<plan.n;i++){
+        unsigned size=p.sizes[i];
         if(size){
-            if(size>TOTAL_CAP-total){
-                snprintf(j->error,sizeof j->error,"Episode exceeds size limit");
-                goto out;
-            }
-            total+=size;
-            p.done++;
-            p.sizes[i]=size;
+            if(size>TOTAL_CAP-total){snprintf(j->error,sizeof j->error,"Episode exceeds size limit");goto out;}
+            total+=size;p.done++;
         }
-        else remove(path);
     }
     __atomic_store_n(&j->bytes_live,total,__ATOMIC_RELEASE);
     __atomic_store_n(&j->percent,p.done*100/plan.n,__ATOMIC_RELEASE);
@@ -558,6 +590,7 @@ int download_hls(download_job *j,const source_t *source)
     }
     if(!count&&p.done<plan.n)fetch_worker(&p);
     for(int i=0;i<count;i++){threadJoin(th[i],U64_MAX);threadFree(th[i]);}
+    save_resume(&p,digest);
     app_log("download: %d resources, %u new bytes in %lums", p.done,
         __atomic_load_n(&j->bytes_live,__ATOMIC_ACQUIRE)-total,(unsigned long)(osGetTime()-transfer_start));
     if(p.unsupported&&!cancelled(j)){ret=UNSUPPORTED;goto out;}
