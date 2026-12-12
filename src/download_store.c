@@ -62,6 +62,58 @@ static int read_line(FILE *f, char *s, size_t cap)
     return c=='\n';
 }
 
+typedef struct { uint32_t size; char ext[4]; } segment_info;
+
+#ifdef __3DS__
+#include <3ds.h>
+/* An SD stat for every segment re-scans the FAT directory hundreds of
+ * times. A directory batch already contains the file names and sizes. */
+static segment_info *segment_index(const char *dir, int count)
+{
+    if (strncmp(dir,"sdmc:/",6)) return NULL;
+    segment_info *map=calloc(count,sizeof *map);
+    FS_DirectoryEntry *rows=malloc(32*sizeof *rows);
+    FS_Archive sd;
+    Handle handle;
+    if (!map || !rows || R_FAILED(FSUSER_OpenArchive(&sd,ARCHIVE_SDMC,fsMakePath(PATH_EMPTY,""))))
+        goto fail;
+    Result rc=FSUSER_OpenDirectory(&handle,sd,fsMakePath(PATH_ASCII,dir+5));
+    if (R_SUCCEEDED(rc)) {
+        u32 n=0;
+        do {
+            rc=FSDIR_Read(handle,&n,32,rows);
+            if (R_FAILED(rc)) break;
+            for (u32 j=0;j<n;j++) {
+                FS_DirectoryEntry *r=&rows[j];
+                if ((r->attributes & FS_ATTRIBUTE_DIRECTORY) || !r->fileSize ||
+                    r->fileSize>UINT32_MAX || r->name[5]!='.') continue;
+                int id=0;
+                for (int k=0;k<5;k++) {
+                    if (r->name[k]<'0' || r->name[k]>'9') {id=-1;break;}
+                    id=id*10+r->name[k]-'0';
+                }
+                if (id<0 || id>=count) continue;
+                char ext[4]={0};
+                int k=0;
+                while (k<3 && r->name[6+k] && r->name[6+k]<128) {
+                    ext[k]=(char)r->name[6+k];k++;
+                }
+                if (r->name[6+k] || !k)continue;
+                if (map[id].size) {rc=-1;break;}
+                map[id].size=(uint32_t)r->fileSize;
+                memcpy(map[id].ext,ext,sizeof ext);
+            }
+        } while (n && R_SUCCEEDED(rc));
+        FSDIR_Close(handle);
+    }
+    FSUSER_CloseArchive(sd);
+    if (R_SUCCEEDED(rc)) {free(rows);return map;}
+fail:
+    free(rows);free(map);
+    return NULL; /* Keep portable per-file verification as a fallback. */
+}
+#endif
+
 static int read_entry(const char *key, download_entry *e, int verify)
 {
     if (!valid_key(key)) return 0;
@@ -105,6 +157,10 @@ static int read_entry(const char *key, download_entry *e, int verify)
             snprintf(path,sizeof path,"%s/files.txt",dir);
             files=fopen(path,"r");if(!files)return 0;
         }
+        segment_info *index=NULL;
+#ifdef __3DS__
+        index=segment_index(dir,e->segments);
+#endif
         int valid=1;
         for(int i=0;i<e->segments;i++){
             unsigned long long bytes=0;
@@ -117,11 +173,20 @@ static int read_entry(const char *key, download_entry *e, int verify)
                     valid=0;break;
                 }
             }else snprintf(name,sizeof name,"%05d.ts",i);
-            snprintf(path,sizeof path,"%s/%s",dir,name);
-            if(stat(path,&st)||st.st_size<=0||!S_ISREG(st.st_mode)||(files&&bytes!=(uint64_t)st.st_size)){valid=0;break;}
-            total+=(uint64_t)st.st_size;
+            uint64_t size;
+            if(index) {
+                if(strcmp(index[i].ext,name+6)){valid=0;break;}
+                size=index[i].size;
+            } else {
+                snprintf(path,sizeof path,"%s/%s",dir,name);
+                if(stat(path,&st)||st.st_size<=0||!S_ISREG(st.st_mode)){valid=0;break;}
+                size=(uint64_t)st.st_size;
+            }
+            if(!size || (files && bytes!=size)){valid=0;break;}
+            total+=size;
         }
-        if(files){if(fgetc(files)!=EOF)valid=0;fclose(files);}
+        free(index);
+        if(files){if(fgetc(files)!=EOF || ferror(files))valid=0;fclose(files);}
         if(!valid)return 0;
         snprintf(path,sizeof path,"%s/index.m3u8",dir);
         return total==e->bytes && !stat(path,&st) && st.st_size>0;

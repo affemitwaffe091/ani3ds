@@ -1471,7 +1471,8 @@ static void bot_downloads(void)
         char desc[112];
         if(!q)snprintf(desc,sizeof desc,"Ep %s / %s %.8s / %dp / %.1f MB",e->ep,e->mode,e->lang,e->height,e->bytes/1000000.0);
         else if(i==g_qactive){
-            if(g_qpercent>=0)snprintf(desc,sizeof desc,"Ep %s / %d%% / %.2f MB/s",e->ep,g_qpercent,g_qspeed/1000000.0);
+            if(g_qpercent>=100)snprintf(desc,sizeof desc,"Ep %s / Finalizing...",e->ep);
+            else if(g_qpercent>=0)snprintf(desc,sizeof desc,"Ep %s / %d%% / %.2f MB/s",e->ep,g_qpercent,g_qspeed/1000000.0);
             else snprintf(desc,sizeof desc,"Ep %s / Finding stream...",e->ep);
             gx_rect(20,y+HROW_H-11,BOT_W-76,3,RGB(C_BG));
             if(g_qpercent>0)gx_rect(20,y+HROW_H-11,(BOT_W-76)*g_qpercent/100.0f,3,RGB(C_ACC));

@@ -31,7 +31,7 @@ static void resource_path(const plan_t *p,const char *dir,int i,char *out,size_t
 typedef struct {
     download_job *job; const source_t *source; plan_t *plan;
     char dir[160]; LightLock lock;
-    unsigned char *cached; /* immutable once worker threads start */
+    unsigned *sizes; /* each worker owns its assigned slot until join */
     int next, done, failed, unsupported; char error[128];
 } pool_t;
 static int cancelled(download_job *j) { return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE); }
@@ -222,7 +222,7 @@ static int fetch(pool_t *p,CURL *curl,int idx)
         free(buffer);
         int good=rc==CURLE_OK&&status==200&&ok&&!stopped(p)&&s.bytes&&(expected<0||expected==s.bytes);
         int invalid=good&&segment_size(part,p->plan->kind[idx])!=s.bytes;
-        if(good&&!invalid&&!rename(part,path))return 0;
+        if(good&&!invalid&&!rename(part,path)){p->sizes[idx]=s.bytes;return 0;}
         __atomic_fetch_sub(&p->job->bytes_live,s.bytes,__ATOMIC_RELAXED);
         remove(part);
         if(stopped(p))return -2;
@@ -242,7 +242,7 @@ static void fetch_worker(void *arg)
         int i=p->next++;
         LightLock_Unlock(&p->lock);
         if(i>=p->plan->n)break;
-        if(p->cached[i])continue;
+        if(p->sizes[i])continue;
         int r=fetch(p,c,i);
         if(r){
             if(r!=-2){LightLock_Lock(&p->lock);if(r==UNSUPPORTED)p->unsupported=1;snprintf(p->error,sizeof p->error,"Segment %d failed",i+1);__atomic_store_n(&p->failed,1,__ATOMIC_RELEASE);LightLock_Unlock(&p->lock);}
@@ -397,8 +397,8 @@ static int write_files(pool_t *p)
     int ok=1;
     for(int i=0;i<p->plan->n;i++){
         if(stopped(p)){ok=0;break;}
-        char resource[192];resource_path(p->plan,p->dir,i,resource,sizeof resource);
-        unsigned size=segment_size(resource,p->plan->kind[i]);
+        /* Each closed file was already checked before the atomic rename. */
+        unsigned size=p->sizes[i];
         if(!size||fprintf(f,"%05d.%s %u\n",i,extension(p->plan->kind[i]),size)<=0){ok=0;break;}
     }
     if(fflush(f)||ferror(f))ok=0;
@@ -490,9 +490,9 @@ int download_hls(download_job *j,const source_t *source)
     }
     LightLock_Init(&p.lock);
     unsigned total=0;
-    p.cached=calloc(plan.n,1);
-    if(!p.cached){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
-    for(int i=0;i<plan.n;i++){
+    p.sizes=calloc(plan.n,sizeof *p.sizes);
+    if(!p.sizes){snprintf(j->error,sizeof j->error,"Not enough memory for download");goto out;}
+    for(int i=0;!reset && i<plan.n;i++){
         if(cancelled(j))goto out;
         char path[192];resource_path(&plan,p.dir,i,path,sizeof path);
         unsigned size=segment_size(path,plan.kind[i]);
@@ -503,7 +503,7 @@ int download_hls(download_job *j,const source_t *source)
             }
             total+=size;
             p.done++;
-            p.cached[i]=1;
+            p.sizes[i]=size;
         }
         else remove(path);
     }
@@ -541,7 +541,7 @@ unavailable:
     ret=-1;
     snprintf(j->error,sizeof j->error,"Playlist unavailable. Retry to resume");
 out:
-    free(p.cached);
+    free(p.sizes);
     /* Once the metadata has been published, a simultaneous pause must
      * not make the caller unlink subtitles from the completed episode. */
     if(ret && cancelled(j))ret=-1;

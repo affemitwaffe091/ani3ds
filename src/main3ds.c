@@ -1142,10 +1142,12 @@ int play_episode(int ei, char *msg, size_t msglen)
 int play_download(const download_entry *entry, int has_next, char *msg, size_t msglen)
 {
     gui_busy("Checking saved episode...");
+    u64 check_start=osGetTime();
     if (!download_exists(entry)) {
         snprintf(msg,msglen,"Downloaded file missing or incomplete");
         return -1;
     }
+    if(vp_debug) app_log("offline: verified %d segments in %lums",entry->segments,(unsigned long)(osGetTime()-check_start));
     anime_t original=g_show;
     char original_mode[sizeof g_mode];
     memcpy(original_mode,g_mode,sizeof g_mode);
