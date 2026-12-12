@@ -39,12 +39,12 @@ static void backlights(bool enable)
 }
 
 /* The MCU plays this sequence on its own, including during sleep.
- * 32 frames x 80 ticks / 512 Hz = 5 s. Two green frames make one pulse.
+ * 32 frames x 40 ticks / 512 Hz = 2.5 s. Two green frames make one pulse.
  * On an open console a single pulse is enough. Never touch the power LED. */
 static bool led_pattern(bool green, bool repeat)
 {
     MCU_InfoLedPattern p = {0};
-    p.animation.ticksPerFrame = 79; /* hardware stores ticks minus one */
+    p.animation.ticksPerFrame = 39; /* hardware stores ticks minus one */
     p.animation.numLastFrameRepeats = repeat ? 0 : 0xff;
     if (green) p.greenPattern[0] = p.greenPattern[1] = 255;
     Result rc = mcuHwcInit();

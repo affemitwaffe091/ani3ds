@@ -48,7 +48,7 @@ This uses more battery than sleep. Pressing HOME or quitting suspends or
 stops the app. Playback retains the usual sleep behavior.
 
 When the entire queue finishes successfully the notification LED gives one
-green pulse with the lid open, or repeats approximately every five seconds
+green pulse with the lid open, or repeats approximately every 2.5 seconds
 with the lid closed until you reopen it. The MCU handles the pattern while
 the system returns to normal sleep; the app does not keep the CPU awake.
 A pause, cancellation, disconnected Wi-Fi or failed queue does not trigger

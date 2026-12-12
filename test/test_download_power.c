@@ -22,7 +22,7 @@ void mcuHwcExit(void) {}
 u8 mcuTicksFromMs(unsigned ms) { assert(ms==100); return 50; }
 Result MCUHWC_SetInfoLedPattern(const MCU_InfoLedPattern *p)
 {
-    assert((p->animation.ticksPerFrame+1)*32 == 512*5);
+    assert((p->animation.ticksPerFrame+1)*32 == 512*5/2);
     bool green=p->greenPattern[0]!=0;
     assert(p->animation.numLastFrameRepeats == (green && !open ? 0 : 255));
     for(int i=0;i<32;i++) {
